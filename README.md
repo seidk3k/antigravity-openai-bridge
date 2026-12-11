@@ -263,9 +263,11 @@ Credentials remain encrypted with DPAPI. Neither requests nor response bodies
 are saved to its status file. Only one profile can use this optional adapter.
 
 The profile's base URL becomes a local adapter URL. Its original upstream URL is
-kept in `responses-adapter.json`; this also lets the source desktop manager start
-the helper on its next launch. The published v0.1.0 manager predates this feature;
-use the source commands above to configure it with that build.
+kept in `responses-adapter.json`; manager v0.1.1 and later can also start the
+configured helper on launch. Version 0.1.1 rejects outdated editor saves and
+refreshes profiles when its window regains focus, so an old form cannot silently
+overwrite a repaired connection. Updating the manager does not require
+reinstalling the native integration or closing Antigravity.
 
 To remove the adapter and its sign-in entry and restore the upstream URL:
 

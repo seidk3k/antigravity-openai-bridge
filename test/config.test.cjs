@@ -55,6 +55,24 @@ test('unavailable or plaintext OS storage refuses to write keys', t => {
   }
 });
 
+test('a stale manager cannot restore an old endpoint, API mode, or model after an external repair', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-stale-test-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const storage = mockStorage();
+  const manager = new ConfigStore(storage, directory);
+  const repair = new ConfigStore(storage, directory);
+  const stale = manager.save({ name: 'Gateway', baseUrl: 'https://example.com/v1', apiMode: 'chat', models: [{ model: 'provider/model' }] })[0];
+  repair.save({ ...repair.list()[0], apiMode: 'responses', baseUrl: 'http://127.0.0.1:12345/v1', models: [{ ...stale.models[0], model: 'model' }] });
+  const before = fs.readFileSync(manager.file);
+  assert.throws(() => manager.save({ ...stale, name: 'Old editor' }), /changed in another window/);
+  assert.deepEqual(fs.readFileSync(manager.file), before);
+  const current = manager.list()[0];
+  assert.equal(current.apiMode, 'responses');
+  assert.equal(current.models[0].model, 'model');
+  manager.save({ ...current, name: 'Refreshed editor' });
+  assert.equal(manager.list()[0].name, 'Refreshed editor');
+});
+
 test('invalid token budgets and duplicate models cannot corrupt saved configuration', t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-budget-test-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));

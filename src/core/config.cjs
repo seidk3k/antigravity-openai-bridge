@@ -81,6 +81,8 @@ function validateModel(input, previous, slot) {
   };
 }
 
+const profileRevision = profile => crypto.createHash('sha256').update(JSON.stringify(profile)).digest('hex');
+
 class ConfigStore {
   constructor(safeStorage, directory = CONFIG_DIR) {
     this.safeStorage = safeStorage;
@@ -112,13 +114,17 @@ class ConfigStore {
   }
 
   list() {
-    return this.read().profiles.map(({ credentials, ...p }) => ({ ...p, keyHint: p.keyHint || '', hasCredentials: Boolean(credentials) }));
+    return this.read().profiles.map(profile => {
+      const { credentials, ...p } = profile;
+      return { ...p, keyHint: p.keyHint || '', hasCredentials: Boolean(credentials), revision: profileRevision(profile) };
+    });
   }
 
   save(input) {
     const config = this.read();
     const previous = config.profiles.find(p => p.id === input.id);
     if (input.id && !previous) throw new Error('Profile no longer exists. Refresh the window.');
+    if (previous && input.revision !== profileRevision(previous)) throw new Error('This provider changed in another window. Close this editor and reopen it to load the latest settings.');
     const used = new Set(config.profiles.filter(p => p.id !== input.id).flatMap(p => p.models.map(m => m.slot)));
     for (const m of previous?.models || []) used.add(m.slot);
     if (!Array.isArray(input.models) || input.models.length === 0) throw new Error('Add at least one model.');

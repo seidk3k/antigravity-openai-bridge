@@ -166,11 +166,11 @@ $('#profile-form').onsubmit = async event => {
       reasoningEffort: row.querySelector('.reasoning-effort').value, tokenParameter: row.querySelector('.token-parameter').value,
       supportsImages: row.querySelector('.supports-images').checked, enabled: row.querySelector('.model-enabled').checked,
     }));
-    profiles = await window.bridge.save({ id: editing?.id, name: $('#provider-name').value, baseUrl: $('#base-url').value,
+    profiles = await window.bridge.save({ id: editing?.id, revision: editing?.revision, name: $('#provider-name').value, baseUrl: $('#base-url').value,
       apiMode: $('#api-mode').value, apiKey: $('#api-key').value, clearKey: $('#clear-key').checked,
       headers: $('#custom-headers').value.trim() ? JSON.parse($('#custom-headers').value) : undefined,
       enabled: $('#profile-enabled').checked, timeoutMs: Number($('#timeout').value) * 1000, models });
-    closeEditor(); render(); notify('Provider saved. Restart Antigravity when convenient to refresh its model picker.');
+    closeEditor(); render(); notify('Provider saved. Connection settings apply to the next request; restart Antigravity only to refresh the model list.');
   } catch (error) { $('#form-error').textContent = error.message; $('#form-error').hidden = false; }
   finally { $('#save-profile').disabled = false; }
 };
@@ -198,6 +198,10 @@ $('#restore').onclick = () => action(async () => {
   if (!result.canceled) { prepared = false; await inspect(); notify('Original Antigravity archive restored. API profiles were kept.'); }
 });
 $('#docs').onclick = () => action(() => window.bridge.openDocs());
+window.addEventListener('focus', () => {
+  if (busy || $('#profile-dialog').open) return;
+  void action(async () => { profiles = (await window.bridge.initial()).profiles; render(); });
+});
 void action(async () => {
   const initial = await window.bridge.initial();
   profiles = initial.profiles;
