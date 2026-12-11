@@ -22,4 +22,18 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+      - name: Initialize Windows PowerShell and CurrentUser DPAPI
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Hosted runners can exceed the application's helper timeout on the
+          # first .NET/DPAPI call. Initialize them before the cross-process test.
+          Add-Type -AssemblyName System.Security
+          $bridgeProbe = [Text.Encoding]::UTF8.GetBytes('Synthetic CI credential')
+          $bridgeSealed = [Security.Cryptography.ProtectedData]::Protect($bridgeProbe, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+          $bridgePlain = [Security.Cryptography.ProtectedData]::Unprotect($bridgeSealed, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+          if ([Convert]::ToBase64String($bridgePlain) -ne [Convert]::ToBase64String($bridgeProbe)) {
+            throw 'CurrentUser DPAPI initialization failed.'
+          }
       - run: npm test
