@@ -8,6 +8,7 @@ const patcher = require('../core/patcher.cjs');
 const { request, readLimited } = require('../core/transport.cjs');
 const { endpoint } = require('../core/config.cjs');
 const { providerHeaders, providerRequest } = require('../core/router.cjs');
+const { ensureResponsesAdapter } = require('../core/responses-adapter.cjs');
 
 let window;
 let store;
@@ -30,8 +31,10 @@ function getProfile(id) {
   return { ...profile, ...store.unseal(profile) };
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   if (!app.hasSingleInstanceLock()) return;
+  try { await ensureResponsesAdapter(); }
+  catch { console.warn('The optional Responses adapter is unavailable. Open the provider settings to check its configuration.'); }
   store = new ConfigStore(createCredentialStorage());
   window = new BrowserWindow({ width: 1160, height: 820, minWidth: 900, minHeight: 650,
     backgroundColor: '#0b1019', title: 'Antigravity OpenAI Bridge', autoHideMenuBar: true,

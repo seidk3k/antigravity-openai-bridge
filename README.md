@@ -230,6 +230,49 @@ credentials in the manager. The encrypted file is bound to your Windows user.
 | Google models fail too | Restore the original archive to isolate a Google/account/network issue from the bridge. |
 | Windows encryption error | Use the same Windows account and re-enter the affected profile. No plaintext fallback is used. |
 
+### Gateways that require a coding-client header and streaming
+
+Provider profiles support custom request headers. For the Xingchi endpoint tested
+with this bridge, the working settings were Responses API, model ID
+`gpt-6.1-sol`, and the custom header `{"User-Agent":"opencode/2.5.1"}`. This
+identifies requests as OpenCode for that gateway's client filter; the bridge still
+uses Antigravity's conversation and tool flow. Provider policies and accepted
+client versions can change.
+
+That endpoint also rejected non-streaming Responses requests. Antigravity uses
+those for context compaction, so headers alone were insufficient for long chats.
+An optional local adapter requests a stream from the provider and assembles the
+completed response for native non-streaming callers. Streamed chat and tool events
+pass through without changing their protocol. This works with an already running
+Antigravity and does not require modifying its installed archive again.
+
+From a source checkout, enable the adapter for the profile's ID in the local
+`config.json`:
+
+```powershell
+node scripts/responses-adapter.cjs YOUR_PROFILE_ID
+node scripts/responses-adapter.cjs --install-startup
+```
+
+The second command registers a per-user Windows sign-in entry named
+`AntigravityOpenAIResponsesAdapter`; it requires no administrator privileges.
+The helper and its state stay in `%USERPROFILE%\.antigravity-openai-bridge\`.
+Its HTTP endpoint binds only to `127.0.0.1`, uses a random URL token, rejects
+browser-origin requests, and requires the profile's provider authorization.
+Credentials remain encrypted with DPAPI. Neither requests nor response bodies
+are saved to its status file. Only one profile can use this optional adapter.
+
+The profile's base URL becomes a local adapter URL. Its original upstream URL is
+kept in `responses-adapter.json`; this also lets the source desktop manager start
+the helper on its next launch. The published v0.1.0 manager predates this feature;
+use the source commands above to configure it with that build.
+
+To remove the adapter and its sign-in entry and restore the upstream URL:
+
+```powershell
+node scripts/responses-adapter.cjs --disable
+```
+
 ## Development
 
 Requirements: Node.js 24+, npm, and Windows for desktop packaging/native installation.
