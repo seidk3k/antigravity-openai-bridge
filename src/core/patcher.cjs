@@ -1,0 +1,123 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const crypto = require('node:crypto');
+const { execFileSync } = require('node:child_process');
+const { parseArchive, readEntry, rewriteArchive } = require('./asar.cjs');
+const { CONFIG_DIR, atomicWrite } = require('./config.cjs');
+
+const SUPPORTED_VERSION = '2.39.0';
+const MARKER = '/* antigravity-openai-bridge:0.1.0 */';
+const START_ANCHOR = 'async function startLanguageServer(port, csrf, options = {}) {';
+const ENV_ANCHOR = 'const env = { ...process.env, ...loginShellEnv };';
+const sha256 = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+
+function discoverInstall() {
+  const root = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+  const candidates = [path.join(root, 'Programs', 'Antigravity'), path.join(root, 'Programs', 'antigravity')];
+  return candidates.find(p => fs.existsSync(path.join(p, 'resources', 'app.asar'))) || '';
+}
+
+function inspect(installDir) {
+  const root = path.resolve(installDir);
+  const archivePath = path.join(root, 'resources', 'app.asar');
+  const archive = parseArchive(archivePath);
+  const manifest = JSON.parse(readEntry(archive, 'package.json').toString('utf8'));
+  const ls = readEntry(archive, 'dist/languageServer.js').toString('utf8');
+  const defaults = readEntry(archive, 'dist/lsDefaults.js').toString('utf8');
+  const installed = ls.includes(MARKER);
+  const supported = manifest.name === 'antigravity' && manifest.version === SUPPORTED_VERSION &&
+    ls.split(START_ANCHOR).length === 2 && ls.split(ENV_ANCHOR).length === 2 &&
+    defaults.includes("exports.LS_CLOUD_CODE_ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com'") &&
+    defaults.includes("exports.LS_API_SERVER_URL = 'https://generativelanguage.googleapis.com'");
+  return { root, archivePath, version: manifest.version, installed, supported, sha256: sha256(archivePath) };
+}
+
+function isAntigravityRunning() {
+  if (process.platform !== 'win32') throw new Error('Installation changes are supported on Windows only.');
+  const output = execFileSync('tasklist.exe', ['/FI', 'IMAGENAME eq Antigravity.exe', '/FO', 'CSV', '/NH'], {
+    encoding: 'utf8', windowsHide: true, timeout: 10000,
+  });
+  return /^"Antigravity\.exe"/im.test(output);
+}
+
+function prepare(installDir, { stageRoot = path.join(CONFIG_DIR, 'staging') } = {}) {
+  const info = inspect(installDir);
+  if (info.installed) throw new Error('The bridge is already installed. Restore it before preparing a new build.');
+  if (!info.supported) throw new Error(`This release supports Antigravity App ${SUPPORTED_VERSION} with its original module layout. Detected ${info.version}.`);
+  const directory = path.join(stageRoot, `${info.version}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`);
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const archive = parseArchive(info.archivePath);
+  let ls = readEntry(archive, 'dist/languageServer.js').toString('utf8');
+  ls = ls.replace(START_ANCHOR, `${START_ANCHOR}\n    ${MARKER}\n    await require('./openai-bridge/bootstrap.cjs').beforeStart();`);
+  ls = ls.replace(ENV_ANCHOR, `${ENV_ANCHOR}\n        Object.assign(env, require('./openai-bridge/bootstrap.cjs').childEnv());`);
+  const replacements = { 'dist/languageServer.js': ls };
+  const core = __dirname;
+  for (const name of ['config.cjs', 'credentials.cjs', 'protocol.cjs', 'transport.cjs', 'router.cjs']) {
+    replacements[`dist/openai-bridge/core/${name}`] = fs.readFileSync(path.join(core, name));
+  }
+  replacements['dist/openai-bridge/bootstrap.cjs'] = fs.readFileSync(path.join(core, '..', 'runtime', 'bootstrap.cjs'));
+  const stagedArchive = path.join(directory, 'app.asar');
+  const summary = rewriteArchive(info.archivePath, stagedArchive, replacements);
+  const staged = parseArchive(stagedArchive);
+  for (const [name, contents] of Object.entries(replacements)) {
+    if (!readEntry(staged, name).equals(Buffer.from(contents))) throw new Error('Staged archive verification failed.');
+  }
+  const plan = { schemaVersion: 1, bridgeVersion: '0.1.0', version: info.version, installDir: info.root,
+    sourceSha256: info.sha256, stagedSha256: sha256(stagedArchive), files: summary.files,
+    preparedAt: new Date().toISOString() };
+  atomicWrite(path.join(directory, 'plan.json'), JSON.stringify(plan, null, 2));
+  return { ...plan, directory };
+}
+
+function apply(directory, { runningCheck = isAntigravityRunning } = {}) {
+  if (runningCheck()) throw new Error('Antigravity is running. Close it yourself when its active work is complete, then apply the prepared integration.');
+  const plan = JSON.parse(fs.readFileSync(path.join(directory, 'plan.json'), 'utf8'));
+  if (plan.schemaVersion !== 1 || plan.bridgeVersion !== '0.1.0') throw new Error('Unsupported installation plan. Prepare again.');
+  const info = inspect(plan.installDir);
+  const staged = path.join(directory, 'app.asar');
+  if (!info.supported || info.installed || info.sha256 !== plan.sourceSha256 || sha256(staged) !== plan.stagedSha256) throw new Error('Antigravity or the prepared archive changed. Prepare again.');
+  const backupDir = path.join(plan.installDir, 'resources', `openai-bridge-backup-${info.sha256.slice(0, 16)}`);
+  fs.mkdirSync(backupDir, { recursive: true });
+  const backup = path.join(backupDir, 'app.asar');
+  if (!fs.existsSync(backup)) fs.copyFileSync(info.archivePath, backup, fs.constants.COPYFILE_EXCL);
+  if (sha256(backup) !== info.sha256) throw new Error('The backup did not pass checksum verification.');
+  const receipt = { ...plan, backupDir, installedSha256: plan.stagedSha256 };
+  // Write the recovery receipt before replacing anything; a crash can be recovered.
+  atomicWrite(path.join(backupDir, 'receipt.json'), JSON.stringify(receipt, null, 2));
+  const temp = `${info.archivePath}.openai-bridge-${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.copyFileSync(staged, temp, fs.constants.COPYFILE_EXCL);
+    if (runningCheck()) throw new Error('Antigravity started during installation. No files were replaced.');
+    if (sha256(info.archivePath) !== plan.sourceSha256) throw new Error('Antigravity changed during installation. Prepare again.');
+    fs.renameSync(temp, info.archivePath);
+  } finally { if (fs.existsSync(temp)) fs.unlinkSync(temp); }
+  return receipt;
+}
+
+function restore(installDir, { runningCheck = isAntigravityRunning } = {}) {
+  if (runningCheck()) throw new Error('Close Antigravity yourself before restoring the integration.');
+  const info = inspect(installDir);
+  if (!info.installed) throw new Error('This installation does not contain the bridge.');
+  const resources = path.join(installDir, 'resources');
+  for (const dir of fs.readdirSync(resources).filter(n => /^openai-bridge-backup-[a-f0-9]{16}$/.test(n))) {
+    const receiptPath = path.join(resources, dir, 'receipt.json');
+    if (!fs.existsSync(receiptPath)) continue;
+    const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+    if (receipt.installedSha256 !== info.sha256) continue;
+    const backup = path.join(resources, dir, 'app.asar');
+    if (sha256(backup) !== receipt.sourceSha256) throw new Error('Original backup checksum does not match.');
+    const temp = `${info.archivePath}.restore-${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try {
+      fs.copyFileSync(backup, temp, fs.constants.COPYFILE_EXCL);
+      if (runningCheck() || sha256(info.archivePath) !== receipt.installedSha256) throw new Error('Antigravity started or changed during restore.');
+      fs.renameSync(temp, info.archivePath);
+    } finally { if (fs.existsSync(temp)) fs.unlinkSync(temp); }
+    return { restored: true, version: receipt.version };
+  }
+  throw new Error('No matching backup was found. No files were changed.');
+}
+
+module.exports = { SUPPORTED_VERSION, MARKER, discoverInstall, inspect, prepare, apply, restore, isAntigravityRunning, sha256 };

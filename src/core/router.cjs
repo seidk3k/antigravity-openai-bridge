@@ -1,0 +1,194 @@
+'use strict';
+
+const http = require('node:http');
+const crypto = require('node:crypto');
+const zlib = require('node:zlib');
+const { once } = require('node:events');
+const { endpoint } = require('./config.cjs');
+const { request, readLimited, parseSSE } = require('./transport.cjs');
+const { matchesModel, allocateCatalogSlots, mergeCatalog, toChatRequest, toResponsesRequest, fromChatResponse, fromResponsesResponse, StreamTranslator } = require('./protocol.cjs');
+
+const GOOGLE_CLOUD = 'https://daily-cloudcode-pa.googleapis.com';
+const GOOGLE_GENAI = 'https://generativelanguage.googleapis.com';
+const HOP_HEADERS = ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
+
+function json(res, status, value) {
+  if (res.writableEnded || res.destroyed) return;
+  if (res.headersSent) { res.destroy(); return; }
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(value));
+}
+
+function transportHeaders(source) {
+  const headers = { ...source };
+  for (const name of HOP_HEADERS) delete headers[name];
+  for (const name of String(source.connection || '').split(',')) delete headers[name.trim().toLowerCase()];
+  delete headers.host;
+  delete headers.origin;
+  delete headers.referer;
+  return headers;
+}
+
+function providerHeaders(model, body) {
+  const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
+  if (model.apiKey) headers.authorization = `Bearer ${model.apiKey}`;
+  for (const [name, value] of Object.entries(model.headers || {})) headers[name.toLowerCase()] = value;
+  headers['content-length'] = String(body.length);
+  return headers;
+}
+
+async function providerRequest(model, nativeBody, stream, signal) {
+  const { payload: chat, names } = toChatRequest(nativeBody, model, stream);
+  const payload = model.apiMode === 'responses' ? toResponsesRequest(chat) : chat;
+  const body = Buffer.from(JSON.stringify(payload));
+  const response = await request(endpoint(model.baseUrl, model.apiMode === 'responses' ? 'responses' : 'chat/completions'), {
+    method: 'POST', body, headers: providerHeaders(model, body), timeoutMs: model.timeoutMs, signal,
+  });
+  return { response, names };
+}
+
+async function forwardCustom(model, body, stream, res, controller) {
+  const timeout = setTimeout(() => controller.abort(), model.timeoutMs || 180000);
+  timeout.unref?.();
+  try {
+    const { response, names } = await providerRequest(model, body, stream, controller.signal);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      response.destroy();
+      const status = response.statusCode >= 400 && response.statusCode <= 599 ? response.statusCode : 502;
+      json(res, status, { error: { code: status, message: `Custom provider returned HTTP ${response.statusCode}. Check the profile URL, key, model, and quota.` } });
+      return;
+    }
+    const type = String(response.headers['content-type'] || '');
+    const envelope = value => ({ response: value, traceId: '', metadata: {} });
+    if (stream && type.includes('text/event-stream')) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
+      const translator = new StreamTranslator(model.apiMode, names);
+      for await (const event of parseSSE(response)) {
+        for (const value of translator.accept(event)) {
+          if (!res.write(`data: ${JSON.stringify(envelope(value))}\n\n`)) await once(res, 'drain', { signal: controller.signal });
+        }
+      }
+      translator.end();
+      res.end();
+    } else {
+      const data = JSON.parse((await readLimited(response)).toString('utf8'));
+      const mapped = model.apiMode === 'responses' ? fromResponsesResponse(data, names) : fromChatResponse(data, names);
+      if (stream) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+        res.end(`data: ${JSON.stringify(envelope(mapped))}\n\n`);
+      } else json(res, 200, envelope(mapped));
+    }
+  } finally { clearTimeout(timeout); }
+}
+
+function decodeResponse(bytes, encoding) {
+  const options = { maxOutputLength: 16 * 1024 * 1024 };
+  if (encoding === 'gzip') return zlib.gunzipSync(bytes, options);
+  if (encoding === 'br') return zlib.brotliDecompressSync(bytes, options);
+  if (encoding === 'deflate') return zlib.inflateSync(bytes, options);
+  return bytes;
+}
+
+async function startRouter({ loadModels, cloudOrigin = GOOGLE_CLOUD, genaiOrigin = GOOGLE_GENAI, onDiagnostic = () => {} }) {
+  const token = crypto.randomBytes(32).toString('hex');
+  const prefix = `/bridge/${token}`;
+  const catalogSlots = new Map();
+  let base;
+  const server = http.createServer(async (req, res) => {
+    const controller = new AbortController();
+    res.on('close', () => { if (!res.writableEnded) controller.abort(); });
+    const deadline = setTimeout(() => controller.abort(), 600000);
+    deadline.unref?.();
+    try {
+      // No browser access and no externally supplied destination URL.
+      if (req.headers.origin || req.headers['sec-fetch-site'] || req.headers.host !== new URL(base).host ||
+          !req.url?.startsWith(`${prefix}/`)) {
+        json(res, 403, { error: { message: 'Bridge access denied.' } });
+        return;
+      }
+      const tail = req.url.slice(prefix.length);
+      const lane = tail.startsWith('/cloud/') ? 'cloud' : tail.startsWith('/genai/') ? 'genai' : null;
+      if (!lane || !['POST', 'GET'].includes(req.method)) { json(res, 404, { error: { message: 'Unknown bridge route.' } }); return; }
+      const route = tail.slice(lane.length + 1);
+      const raw = await readLimited(req, 32 * 1024 * 1024);
+      const models = loadModels().map(m => ({ ...m, slot: catalogSlots.get(m.id) ?? m.slot }));
+      const generation = /\/v1internal:(streamGenerateContent|generateContent)(?:\?|$)/.test(route);
+      if (generation && req.method === 'POST') {
+        const unpacked = decodeResponse(raw, req.headers['content-encoding']);
+        const data = JSON.parse(unpacked.toString('utf8'));
+        const id = data.model || data.modelId || data.model_id;
+        const model = models.find(m => matchesModel(m, id));
+        if (model) {
+          await forwardCustom(model, data.request || data, route.includes('streamGenerateContent'), res, controller);
+          return;
+        }
+        if (typeof id === 'string' && (id.startsWith('bridge-') || [...catalogSlots.values()].some(slot => [
+          `MODEL_PLACEHOLDER_M${slot}`, `models/MODEL_PLACEHOLDER_M${slot}`,
+        ].includes(id)))) {
+          json(res, 404, { error: { message: 'Custom model is disabled or has been removed. Choose an available model.' } });
+          return;
+        }
+      }
+      const origin = lane === 'cloud' ? cloudOrigin : genaiOrigin;
+      const target = new URL(origin);
+      // Assign only path/query: an absolute URL in req.url cannot change origin.
+      const queryIndex = route.indexOf('?');
+      target.pathname = queryIndex < 0 ? route : route.slice(0, queryIndex);
+      target.search = queryIndex < 0 ? '' : route.slice(queryIndex);
+      const headers = transportHeaders(req.headers);
+      headers['content-length'] = String(raw.length);
+      headers['accept-encoding'] = 'identity';
+      const upstream = await request(target, { method: req.method, body: raw, headers, signal: controller.signal, timeoutMs: 180000 });
+      const metadata = lane === 'cloud' && !generation;
+      if (metadata && upstream.statusCode === 200 && String(upstream.headers['content-type']).includes('json')) {
+        let bytes = decodeResponse(await readLimited(upstream), upstream.headers['content-encoding']);
+        try {
+          let data = JSON.parse(bytes.toString('utf8'));
+          if (route.split('?')[0] === '/v1internal:fetchAvailableModels' && models.length) {
+            const assigned = allocateCatalogSlots(data, models);
+            data = mergeCatalog(data, assigned);
+            for (const m of assigned) catalogSlots.set(m.id, m.slot);
+          }
+          bytes = Buffer.from(JSON.stringify(data).split(GOOGLE_CLOUD).join(`${base}/cloud`).split(GOOGLE_GENAI).join(`${base}/genai`));
+        } catch (error) {
+          let shape = '';
+          try {
+            const data = JSON.parse(bytes.toString('utf8'));
+            shape = ` Fields: ${Object.keys(data).join(', ')}. models: ${typeof data.models}; sorts: ${Array.isArray(data.agentModelSorts) ? 'array' : typeof data.agentModelSorts}.`;
+          } catch { /* Only schema names are logged; never a response body. */ }
+          onDiagnostic(`Model catalog format changed; the original Google response was preserved.${shape}`);
+        }
+        const responseHeaders = transportHeaders(upstream.headers);
+        delete responseHeaders['content-encoding'];
+        delete responseHeaders.etag;
+        responseHeaders['content-length'] = String(bytes.length);
+        res.writeHead(upstream.statusCode, responseHeaders);
+        res.end(bytes);
+      } else {
+        // Preserve real Google status, quota, billing, and streaming behavior.
+        res.writeHead(upstream.statusCode, transportHeaders(upstream.headers));
+        upstream.on('error', () => res.destroy());
+        upstream.pipe(res);
+        await new Promise(resolve => { upstream.once('end', resolve); upstream.once('close', resolve); });
+      }
+    } catch (error) {
+      onDiagnostic(error.name === 'AbortError' ? 'Request was canceled or timed out.' : 'Bridge request failed. Check the provider settings and protocol.');
+      json(res, error.name === 'AbortError' ? 504 : 502, { error: { message: error.name === 'AbortError' ? 'Request canceled or timed out.' : 'Bridge request failed. Check the provider settings, model support, and protocol.' } });
+    } finally { clearTimeout(deadline); }
+  });
+  server.requestTimeout = 600000;
+  server.headersTimeout = 30000;
+  server.maxHeadersCount = 100;
+  server.on('clientError', (_error, socket) => socket.destroy());
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  base = `http://127.0.0.1:${server.address().port}${prefix}`;
+  return {
+    cloudUrl: `${base}/cloud`, genaiUrl: `${base}/genai`,
+    close: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }),
+  };
+}
+
+module.exports = { startRouter, providerRequest, providerHeaders, GOOGLE_CLOUD, GOOGLE_GENAI };

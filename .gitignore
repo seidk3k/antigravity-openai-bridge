@@ -1,0 +1,17 @@
+node_modules/
+release/
+.stage/
+coverage/
+*.log
+.env
+.env.*
+!.env.example
+config.json
+runtime.json
+*.asar
+*.bak
+*.backup
+*.pem
+*.key
+Thumbs.db
+.DS_Store

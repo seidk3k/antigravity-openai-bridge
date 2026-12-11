@@ -1,0 +1,33 @@
+{
+  "name": "antigravity-openai-bridge",
+  "version": "0.1.0",
+  "description": "Manage OpenAI-compatible models alongside your Google subscription in Antigravity.",
+  "author": "xroneyaa",
+  "license": "MIT",
+  "private": true,
+  "main": "src/desktop/main.cjs",
+  "repository": { "type": "git", "url": "https://github.com/xroneyaa/antigravity-openai-bridge.git" },
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.cjs",
+    "check": "node scripts/check.cjs",
+    "stage": "node scripts/stage.cjs",
+    "build:win": "electron-builder --win portable --x64",
+    "checksums": "node scripts/checksums.cjs"
+  },
+  "devDependencies": {
+    "@electron/asar": "4.3.4",
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "io.github.xroneyaa.antigravity-openai-bridge",
+    "productName": "Antigravity OpenAI Bridge",
+    "directories": { "output": "release" },
+    "files": ["src/**/*", "package.json", "LICENSE", "README.md", "NOTICE.md"],
+    "asar": true,
+    "win": { "target": "portable", "signAndEditExecutable": false },
+    "portable": { "artifactName": "Antigravity-OpenAI-Bridge-${version}-windows-x64.exe" },
+    "publish": null
+  }
+}
