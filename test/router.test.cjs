@@ -31,12 +31,13 @@ test('native model listing and custom generation isolate Google authorization an
     assert.equal(req.headers.authorization, 'Bearer provider-secret');
     assert.equal(req.headers['x-goog-user-project'], undefined);
     assert.equal(req.headers['x-custom'], 'provider-header');
+    assert.equal(req.headers['user-agent'], 'opencode/2.5.1');
     providerBody = await read(req);
     const data = JSON.parse(providerBody);
     assert.equal(data.model, 'upstream-model');
     send(res, { choices: [{ message: { content: 'Provider answer' }, finish_reason: 'stop' }], usage: { prompt_tokens: 4, completion_tokens: 3, total_tokens: 7 } });
   });
-  const models = [{ id: 'abc', slot: 400, label: 'Custom', profileName: 'Provider', model: 'upstream-model', baseUrl: `${provider}/prefix/v1`, apiKey: 'provider-secret', headers: { 'x-custom': 'provider-header' }, apiMode: 'chat', contextWindow: 128000, maxOutputTokens: 8192 }];
+  const models = [{ id: 'abc', slot: 400, label: 'Custom', profileName: 'Provider', model: 'upstream-model', baseUrl: `${provider}/prefix/v1`, apiKey: 'provider-secret', headers: { 'x-custom': 'provider-header', 'User-Agent': 'another-client' }, spoofOpenCode: true, apiMode: 'chat', contextWindow: 128000, maxOutputTokens: 8192 }];
   const router = await startRouter({ loadModels: () => models, cloudOrigin: google, genaiOrigin: google });
   t.after(router.close);
   const headers = { 'content-type': 'application/json', authorization: 'Bearer google-secret', 'x-goog-user-project': 'private-google-project' };

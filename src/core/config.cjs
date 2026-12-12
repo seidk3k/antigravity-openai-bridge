@@ -6,7 +6,8 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 
 const CONFIG_DIR = path.join(os.homedir(), '.antigravity-openai-bridge');
-const EFFORTS = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh'];
+const EFFORTS = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const OPENCODE_USER_AGENT = 'opencode/2.5.1';
 const RESERVED_HEADERS = /^(host|content-length|connection|transfer-encoding|cookie|set-cookie|proxy-.*)$/i;
 
 function atomicWrite(file, data) {
@@ -144,12 +145,24 @@ class ConfigStore {
     const oldSecrets = previous ? this.unseal(previous) : { apiKey: '', headers: {} };
     const apiKey = input.clearKey ? '' : (input.apiKey?.trim() || oldSecrets.apiKey);
     if (/[\r\n]/.test(apiKey)) throw new Error('API key contains a line break.');
-    const headers = input.headers === undefined ? oldSecrets.headers : validateHeaders(input.headers);
+    const headers = { ...(input.headers === undefined ? oldSecrets.headers : validateHeaders(input.headers)) };
+    const spoofOpenCode = input.spoofOpenCode === undefined ? previous?.spoofOpenCode === true : input.spoofOpenCode === true;
+    if (spoofOpenCode) {
+      for (const name of Object.keys(headers)) if (name.toLowerCase() === 'user-agent') delete headers[name];
+      // Materialize the header as well, so an already installed bridge and
+      // detached adapter can use this setting without a runtime update.
+      headers['User-Agent'] = OPENCODE_USER_AGENT;
+    } else if (previous?.spoofOpenCode) {
+      for (const [name, value] of Object.entries(headers)) {
+        if (name.toLowerCase() === 'user-agent' && value === OPENCODE_USER_AGENT) delete headers[name];
+      }
+    }
     const profile = {
       id: previous?.id || crypto.randomBytes(8).toString('hex'),
       name: text(input.name, 'Profile name', 100),
       baseUrl: normalizeBaseUrl(input.baseUrl),
       apiMode: input.apiMode === 'responses' ? 'responses' : 'chat',
+      spoofOpenCode,
       enabled: input.enabled !== false,
       timeoutMs: integer(input.timeoutMs ?? 180000, 5000, 600000, 'Timeout'),
       credentials: this.seal({ apiKey, headers }),
@@ -175,7 +188,7 @@ class ConfigStore {
     const models = this.read().profiles.filter(p => p.enabled).flatMap(p => {
       const secrets = this.unseal(p);
       return p.models.filter(m => m.enabled).map(m => ({ ...m, profileId: p.id, profileName: p.name,
-        baseUrl: normalizeBaseUrl(p.baseUrl), apiMode: p.apiMode, timeoutMs: p.timeoutMs,
+        baseUrl: normalizeBaseUrl(p.baseUrl), apiMode: p.apiMode, timeoutMs: p.timeoutMs, spoofOpenCode: p.spoofOpenCode === true,
         apiKey: secrets.apiKey, headers: validateHeaders(secrets.headers) }));
     });
     this.resolvedCache = { source, models };
@@ -183,4 +196,4 @@ class ConfigStore {
   }
 }
 
-module.exports = { ConfigStore, CONFIG_DIR, atomicWrite, normalizeBaseUrl, endpoint, validateHeaders, validateModel };
+module.exports = { ConfigStore, CONFIG_DIR, OPENCODE_USER_AGENT, atomicWrite, normalizeBaseUrl, endpoint, validateHeaders, validateModel };

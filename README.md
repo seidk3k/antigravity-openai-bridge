@@ -30,6 +30,8 @@ choose to proceed.
 - Native model selection, streaming text, and native function/tool calls.
 - Per-model context window, output limit, reasoning effort, and image input.
 - Optional encrypted custom headers, for gateways that need additional headers.
+- Per-provider OpenCode identity checkbox for gateways with a client filter.
+- Live activation of Antigravity's native context meter, without restarting it.
 - Provider model discovery and an explicit connection test.
 - Windows CurrentUser DPAPI encryption for keys and custom headers.
 - Separate preparation, checksum-verified installation, and original restoration.
@@ -106,7 +108,9 @@ OS encryption and is included with supported Windows installations.
   output limit must be no more than half the context window for this integration.
 - **Maximum output tokens:** caps each generation. Start with 8192 if supported.
 - **Reasoning effort:** leave on **Provider default** unless your API supports the
-  selected value. Providers differ in accepted reasoning settings.
+  selected value. Includes **max**, which is sent literally as `max` in both API
+  modes. Providers differ in accepted values; `max` does not silently become
+  `xhigh`.
 - **Chat token limit parameter:** automatic mode uses `max_completion_tokens` for
   GPT-5 and o-series names, and `max_tokens` otherwise. Override it for gateways
   with different requirements. Responses uses `max_output_tokens`.
@@ -114,6 +118,30 @@ OS encryption and is included with supported Windows installations.
 - **Custom headers:** enter a JSON object. Values are encrypted together with the
   API key. Leave the field blank while editing to preserve saved headers; enter
   `{}` to clear them. `Authorization` can be overridden for custom auth schemes.
+- **Identify as OpenCode:** check this in the provider form to send
+  `User-Agent: opencode/2.5.1` to that provider, for model discovery, connection
+  tests, chat, and tool calls. It overrides a custom User-Agent while enabled.
+  Other headers and providers keep their own settings. The header is stored with
+  encrypted credentials so this also works with an existing installed bridge.
+
+### Context usage inside Antigravity
+
+Open **Integration → Enable context meter** in the manager while Antigravity is
+running. This turns on its native **Context and quota indicator** setting live,
+without a server restart, archive change, or conversation reload. You can also
+enable it in Antigravity under **Settings → Appearance → Chat Layout**.
+
+The ring next to the send button shows how full the current conversation's
+context is. Click it for the percentage, used tokens versus capacity, and the
+instructions/conversation/free breakdown. The values are Antigravity's context
+estimates and update as requests complete, including after compaction. They are
+not cumulative API billing totals. A conversation needs context usage data
+before the indicator appears; an empty new conversation may show no ring yet.
+
+The manager uses Antigravity's authenticated local settings API to change only
+this preference. Its other appearance, tool-permission, and account settings are
+preserved. The existing native integration supports these manager additions;
+there is no need to reinstall it.
 
 ## Chats and tools
 
@@ -232,9 +260,10 @@ credentials in the manager. The encrypted file is bound to your Windows user.
 
 ### Gateways that require a coding-client header and streaming
 
-Provider profiles support custom request headers. For the Xingchi endpoint tested
-with this bridge, the working settings were Responses API, model ID
-`gpt-6.1-sol`, and the custom header `{"User-Agent":"opencode/2.5.1"}`. This
+For the Xingchi endpoint tested with this bridge, the working settings were
+Responses API, model ID `gpt-6.1-sol`, and **Identify as OpenCode** enabled in the
+provider form. The equivalent custom header is
+`{"User-Agent":"opencode/2.5.1"}`. This
 identifies requests as OpenCode for that gateway's client filter; the bridge still
 uses Antigravity's conversation and tool flow. Provider policies and accepted
 client versions can change.

@@ -64,6 +64,12 @@ test('Responses API uses function call items and disables server-side conversati
   assert.deepEqual(request.reasoning, { effort: 'high' });
 });
 
+test('max reasoning is passed unchanged to Chat Completions and Responses', () => {
+  const { payload } = toChatRequest({ contents: [{ role: 'user', parts: [{ text: 'Analyze this code.' }] }] }, { ...model, reasoningEffort: 'max' }, true);
+  assert.equal(payload.reasoning_effort, 'max');
+  assert.deepEqual(toResponsesRequest(payload).reasoning, { effort: 'max' });
+});
+
 test('SSE handles split UTF-8, CRLF, multiline data, and a final event without newline', async () => {
   const text = 'data: {"word":\r\ndata: "Привет 👋"}\r\n\r\ndata: {"last":true}';
   const bytes = Buffer.from(text);

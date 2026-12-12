@@ -4,7 +4,7 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { once } = require('node:events');
-const { endpoint } = require('./config.cjs');
+const { endpoint, OPENCODE_USER_AGENT } = require('./config.cjs');
 const { request, readLimited, parseSSE } = require('./transport.cjs');
 const { matchesModel, allocateCatalogSlots, mergeCatalog, toChatRequest, toResponsesRequest, fromChatResponse, fromResponsesResponse, StreamTranslator } = require('./protocol.cjs');
 
@@ -33,6 +33,7 @@ function providerHeaders(model, body) {
   const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
   if (model.apiKey) headers.authorization = `Bearer ${model.apiKey}`;
   for (const [name, value] of Object.entries(model.headers || {})) headers[name.toLowerCase()] = value;
+  if (model.spoofOpenCode) headers['user-agent'] = OPENCODE_USER_AGENT;
   headers['content-length'] = String(body.length);
   return headers;
 }

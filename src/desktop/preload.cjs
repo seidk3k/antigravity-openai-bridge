@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('bridge', {
   initial: () => invoke('bridge:initial'),
   save: input => invoke('bridge:save', input),
   remove: id => invoke('bridge:delete', id),
+  enableContextMeter: () => invoke('bridge:enable-context'),
   chooseInstall: () => invoke('bridge:choose-install'),
   inspect: directory => invoke('bridge:inspect', directory),
   prepare: directory => invoke('bridge:prepare', directory),

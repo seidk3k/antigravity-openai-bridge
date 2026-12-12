@@ -48,6 +48,7 @@ function render() {
       buttons.append(button);
     }
     top.append(title, buttons);
+    if (profile.spoofOpenCode) title.append(element('span', 'pill', 'OpenCode identity'));
     card.append(top);
     for (const model of profile.models) {
       const row = element('div', 'model-row');
@@ -74,7 +75,7 @@ function addModel(model = {}) {
   row.dataset.id = model.id || '';
   // Static template only. Provider names, model IDs, and URLs are assigned as values.
   row.innerHTML = `<div class="form-grid"><label>Model ID<input class="model-id" required placeholder="gpt-4.1, organization/model, or local model" list="discovered-models"></label><label>Display name<input class="model-label" placeholder="Name in Antigravity"></label></div>
-    <details class="model-details"><summary>Model options</summary><div class="form-grid advanced"><label>Context window (tokens)<input class="context-window" type="number" min="4096" max="4000000" required></label><label>Maximum output tokens<input class="output-tokens" type="number" min="256" required></label><label>Reasoning effort<select class="reasoning-effort"><option value="">Provider default</option><option>none</option><option>minimal</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option></select></label><label>Chat token limit parameter<select class="token-parameter"><option value="auto">Automatic</option><option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option><option value="none">Do not send</option></select></label><label class="checkbox"><input class="supports-images" type="checkbox"> Supports image input</label><label class="checkbox"><input class="model-enabled" type="checkbox"> Enable model</label></div></details><button type="button" class="remove-model">Remove model</button>`;
+    <details class="model-details"><summary>Model options</summary><div class="form-grid advanced"><label>Context window (tokens)<input class="context-window" type="number" min="4096" max="4000000" required></label><label>Maximum output tokens<input class="output-tokens" type="number" min="256" required></label><label>Reasoning effort<select class="reasoning-effort"><option value="">Provider default</option><option>none</option><option>minimal</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select><small>Sent as selected; use max only when supported by your provider.</small></label><label>Chat token limit parameter<select class="token-parameter"><option value="auto">Automatic</option><option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option><option value="none">Do not send</option></select></label><label class="checkbox"><input class="supports-images" type="checkbox"> Supports image input</label><label class="checkbox"><input class="model-enabled" type="checkbox"> Enable model</label></div></details><button type="button" class="remove-model">Remove model</button>`;
   row.querySelector('.model-id').value = model.model || '';
   row.querySelector('.model-label').value = model.label || '';
   row.querySelector('.context-window').value = model.contextWindow || 128000;
@@ -100,6 +101,7 @@ function openEditor(profile = null) {
   $('#preset').value = profile ? 'custom' : 'openai';
   $('#base-url').value = profile?.baseUrl || 'https://api.openai.com/v1';
   $('#api-mode').value = profile?.apiMode || 'chat';
+  $('#spoof-opencode').checked = profile?.spoofOpenCode === true;
   $('#api-key').placeholder = profile?.keyHint ? `Saved key ${profile.keyHint} · leave blank to keep` : 'Optional for local servers';
   $('#key-help').textContent = profile?.keyHint ? 'Leave blank to keep the saved key. Enter a new key to replace it.' : 'Encrypted with your operating system.';
   $('#timeout').value = (profile?.timeoutMs || 180000) / 1000;
@@ -167,7 +169,7 @@ $('#profile-form').onsubmit = async event => {
       supportsImages: row.querySelector('.supports-images').checked, enabled: row.querySelector('.model-enabled').checked,
     }));
     profiles = await window.bridge.save({ id: editing?.id, revision: editing?.revision, name: $('#provider-name').value, baseUrl: $('#base-url').value,
-      apiMode: $('#api-mode').value, apiKey: $('#api-key').value, clearKey: $('#clear-key').checked,
+      apiMode: $('#api-mode').value, spoofOpenCode: $('#spoof-opencode').checked, apiKey: $('#api-key').value, clearKey: $('#clear-key').checked,
       headers: $('#custom-headers').value.trim() ? JSON.parse($('#custom-headers').value) : undefined,
       enabled: $('#profile-enabled').checked, timeoutMs: Number($('#timeout').value) * 1000, models });
     closeEditor(); render(); notify('Provider saved. Connection settings apply to the next request; restart Antigravity only to refresh the model list.');
@@ -198,6 +200,10 @@ $('#restore').onclick = () => action(async () => {
   if (!result.canceled) { prepared = false; await inspect(); notify('Original Antigravity archive restored. API profiles were kept.'); }
 });
 $('#docs').onclick = () => action(() => window.bridge.openDocs());
+$('#enable-context').onclick = () => action(async () => {
+  await window.bridge.enableContextMeter();
+  notify('Context meter enabled in Antigravity. Look next to the send button; click it for token usage and capacity.');
+});
 window.addEventListener('focus', () => {
   if (busy || $('#profile-dialog').open) return;
   void action(async () => { profiles = (await window.bridge.initial()).profiles; render(); });

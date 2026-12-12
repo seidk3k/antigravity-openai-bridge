@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2 — 2026-12-12
+
+- Enable Antigravity's native context meter live from the Integration page, with percentage, used tokens, capacity, and the native breakdown.
+- Add an OpenCode identity checkbox to every provider profile, for both API modes and custom endpoints.
+- Add the `max` reasoning effort option and pass it unchanged to the provider.
+- These manager features work with the existing native integration; no Antigravity or adapter restart is required.
+
 ## 0.1.1 — 2026-12-12
 
 - Reject stale profile saves that would overwrite repaired URLs, API modes, or model IDs.

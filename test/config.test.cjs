@@ -85,3 +85,22 @@ test('invalid token budgets and duplicate models cannot corrupt saved configurat
   assert.throws(() => store.save({ ...profile, models: [profile.models[0], profile.models[0]] }));
   assert.deepEqual(fs.readFileSync(store.file), before);
 });
+
+test('OpenCode identity applies per provider, survives edits, and can be disabled without losing other headers', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-opencode-test-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const store = new ConfigStore(mockStorage(), directory);
+  let profile = store.save({ name: 'Custom gateway', baseUrl: 'https://example.com/v1', spoofOpenCode: true,
+    headers: { 'uSeR-aGeNt': 'previous-client', 'x-custom-secret': 'preserved' }, models: [{ model: 'test-model', reasoningEffort: 'max' }] })[0];
+  let resolved = store.resolvedModels()[0];
+  assert.equal(profile.spoofOpenCode, true);
+  assert.equal(resolved.headers['User-Agent'], 'opencode/2.5.1');
+  assert.equal(Object.keys(resolved.headers).filter(k => k.toLowerCase() === 'user-agent').length, 1);
+  assert.equal(resolved.reasoningEffort, 'max');
+  profile = store.save({ ...profile, name: 'Edited' })[0];
+  assert.equal(store.resolvedModels()[0].headers['User-Agent'], 'opencode/2.5.1');
+  store.save({ ...profile, spoofOpenCode: false });
+  resolved = store.resolvedModels()[0];
+  assert.equal(resolved.headers['User-Agent'], undefined);
+  assert.equal(resolved.headers['x-custom-secret'], 'preserved');
+});

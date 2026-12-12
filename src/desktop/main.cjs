@@ -9,6 +9,7 @@ const { request, readLimited } = require('../core/transport.cjs');
 const { endpoint } = require('../core/config.cjs');
 const { providerHeaders, providerRequest } = require('../core/router.cjs');
 const { ensureResponsesAdapter } = require('../core/responses-adapter.cjs');
+const { setContextUsageIndicator } = require('../core/native-settings.cjs');
 
 let window;
 let store;
@@ -46,6 +47,7 @@ app.whenReady().then(async () => {
     installDir: patcher.discoverInstall(), version: app.getVersion(), supportedVersion: patcher.SUPPORTED_VERSION }));
   handle('bridge:save', input => store.save(input));
   handle('bridge:delete', id => store.remove(id));
+  handle('bridge:enable-context', () => setContextUsageIndicator(true));
   handle('bridge:choose-install', async () => {
     const result = await dialog.showOpenDialog(window, { title: 'Select the Antigravity installation folder', properties: ['openDirectory'] });
     return result.canceled ? null : result.filePaths[0];
