@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.3 — 2026-12-13
+
+- Pass each custom model's configured context limit to Antigravity's native checkpoint/compaction planner, not only the picker catalog.
+- Allow updates from the legacy integration using its checksum-verified original backup; prepare first, then restore and install while Antigravity is closed.
+- Keep active provider streams alive beyond the overall request timeout; the configured timeout now limits upstream inactivity during streaming.
+- Add coverage for small and million-token context limits, legacy archive upgrades, long streaming, and stalled-stream timeouts.
+- Clarify that the native context meter displays the prompt budget after reserving the model's maximum output allowance.
+
 ## 0.1.2 — 2026-12-12
 
 - Enable Antigravity's native context meter live from the Integration page, with percentage, used tokens, capacity, and the native breakdown.

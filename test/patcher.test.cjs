@@ -64,3 +64,34 @@ test('restore refuses to overwrite external application modifications', async t 
   assert.throws(() => restore(f.install, { runningCheck: () => false }), /No matching backup/);
   assert.equal(sha256(f.archive), changed);
 });
+
+test('a legacy installation prepares its update from a checksum-verified original backup', async t => {
+  const f = await fixture(t);
+  const originalSha = sha256(f.archive);
+  const legacyDirectory = path.join(f.install, 'resources', `openai-bridge-backup-${originalSha.slice(0, 16)}`);
+  fs.mkdirSync(legacyDirectory);
+  fs.copyFileSync(f.archive, path.join(legacyDirectory, 'app.asar'));
+  const legacySource = readEntry(parseArchive(f.archive), 'dist/languageServer.js').toString();
+  const legacyLs = legacySource.replace('async function startLanguageServer(port, csrf, options = {}) {',
+    `async function startLanguageServer(port, csrf, options = {}) {\n    /* antigravity-openai-bridge:0.1.0 */\n    await require('./openai-bridge/bootstrap.cjs').beforeStart();`)
+    .replace('const env = { ...process.env, ...loginShellEnv };',
+      "const env = { ...process.env, ...loginShellEnv };\n        Object.assign(env, require('./openai-bridge/bootstrap.cjs').childEnv());");
+  const legacyArchive = path.join(f.root, 'legacy.asar');
+  const { rewriteArchive } = require('../src/core/asar.cjs');
+  rewriteArchive(f.archive, legacyArchive, { 'dist/languageServer.js': legacyLs });
+  fs.copyFileSync(legacyArchive, f.archive);
+  const legacySha = sha256(f.archive);
+  fs.writeFileSync(path.join(legacyDirectory, 'receipt.json'), JSON.stringify({ schemaVersion: 1, bridgeVersion: '0.1.0',
+    version: '2.39.0', installDir: f.install, sourceSha256: originalSha, installedSha256: legacySha }));
+  assert.equal(inspect(f.install).bridgeVersion, '0.1.0');
+  const plan = prepare(f.install, { stageRoot: path.join(f.root, 'stage') });
+  assert.equal(plan.upgradeFrom, '0.1.0');
+  assert.equal(plan.sourceSha256, originalSha);
+  assert.equal(inspect(f.install).sha256, legacySha);
+  restore(f.install, { runningCheck: () => false });
+  assert.equal(inspect(f.install).sha256, originalSha);
+  const receipt = apply(plan.directory, { runningCheck: () => false });
+  assert.equal(inspect(f.install).bridgeVersion, '0.1.3');
+  assert.equal(receipt.sourceSha256, originalSha);
+  assert.throws(() => prepare(f.install, { stageRoot: path.join(f.root, 'stage') }), /current bridge runtime/);
+});

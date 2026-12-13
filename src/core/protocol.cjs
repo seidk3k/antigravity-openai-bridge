@@ -24,6 +24,31 @@ function allocateCatalogSlots(catalog, models) {
   });
 }
 
+// Antigravity 2.39 reads the active conversation budget from the model's
+// checkpointer. Catalog maxTokens alone leaves the planner at its 256K default.
+function checkpointExperiment(model) {
+  const limit = model.contextWindow;
+  const config = {
+    enabled: true,
+    strategy: 'CHECKPOINT_STRATEGY_SAME_MODEL',
+    checkpoint_model: placeholder(model),
+    use_last_planner_model: true,
+    is_sync: true,
+    max_token_limit: String(limit),
+    // Keep the summary and compaction margin within small custom windows too.
+    max_output_tokens: String(Math.min(model.maxOutputTokens, 32768, Math.floor(limit / 4))),
+    token_threshold: String(Math.min(50000, Math.floor(limit / 5))),
+    max_overhead_ratio: '0.15',
+    max_user_requests: 10,
+    include_last_user_message: true,
+    include_running_task_snapshots: true,
+    include_subagent_snapshots: true,
+    include_artifact_snapshots: true,
+    use_model_reported_token_count: true,
+  };
+  return { stringValue: JSON.stringify(config) };
+}
+
 function mergeCatalog(catalog, models) {
   const result = structuredClone(catalog);
   if (!result.models || Array.isArray(result.models)) throw new Error('Unrecognized Antigravity model catalog. Built-in catalog was preserved.');
@@ -39,6 +64,9 @@ function mergeCatalog(catalog, models) {
       tokenizerType: 'LLAMA_WITH_SPECIAL',
       maxTokens: model.contextWindow,
       maxOutputTokens: model.maxOutputTokens,
+      ...(model.contextWindow && { modelExperiments: { experiments: {
+        CASCADE_USE_EXPERIMENT_CHECKPOINTER: checkpointExperiment(model),
+      } } }),
       supportsImages: model.supportsImages,
       supportsThinking: false,
       recommended: false,

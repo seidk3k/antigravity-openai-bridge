@@ -75,7 +75,7 @@ function addModel(model = {}) {
   row.dataset.id = model.id || '';
   // Static template only. Provider names, model IDs, and URLs are assigned as values.
   row.innerHTML = `<div class="form-grid"><label>Model ID<input class="model-id" required placeholder="gpt-4.1, organization/model, or local model" list="discovered-models"></label><label>Display name<input class="model-label" placeholder="Name in Antigravity"></label></div>
-    <details class="model-details"><summary>Model options</summary><div class="form-grid advanced"><label>Context window (tokens)<input class="context-window" type="number" min="4096" max="4000000" required></label><label>Maximum output tokens<input class="output-tokens" type="number" min="256" required></label><label>Reasoning effort<select class="reasoning-effort"><option value="">Provider default</option><option>none</option><option>minimal</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select><small>Sent as selected; use max only when supported by your provider.</small></label><label>Chat token limit parameter<select class="token-parameter"><option value="auto">Automatic</option><option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option><option value="none">Do not send</option></select></label><label class="checkbox"><input class="supports-images" type="checkbox"> Supports image input</label><label class="checkbox"><input class="model-enabled" type="checkbox"> Enable model</label></div></details><button type="button" class="remove-model">Remove model</button>`;
+    <details class="model-details"><summary>Model options</summary><div class="form-grid advanced"><label>Context window (tokens)<input class="context-window" type="number" min="4096" max="4000000" required><small>The usage meter reserves the maximum output tokens below.</small></label><label>Maximum output tokens<input class="output-tokens" type="number" min="256" required></label><label>Reasoning effort<select class="reasoning-effort"><option value="">Provider default</option><option>none</option><option>minimal</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select><small>Sent as selected; use max only when supported by your provider.</small></label><label>Chat token limit parameter<select class="token-parameter"><option value="auto">Automatic</option><option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option><option value="none">Do not send</option></select></label><label class="checkbox"><input class="supports-images" type="checkbox"> Supports image input</label><label class="checkbox"><input class="model-enabled" type="checkbox"> Enable model</label></div></details><button type="button" class="remove-model">Remove model</button>`;
   row.querySelector('.model-id').value = model.model || '';
   row.querySelector('.model-label').value = model.label || '';
   row.querySelector('.context-window').value = model.contextWindow || 128000;
@@ -136,10 +136,12 @@ async function discoverModels(profile) {
 async function inspect() {
   const info = await window.bridge.inspect($('#install-dir').value);
   running = info.running;
-  $('#install-status').textContent = `Antigravity ${info.version} · ${info.supported ? 'Compatible module layout' : 'Unsupported version or modified layout'}\n${info.installed ? 'Bridge installed' : 'Bridge not installed'} · ${running ? 'Antigravity is running. Preparation is available; installation waits until you close it.' : 'Antigravity is closed.'}`;
+  const runtime = info.installed ? `Bridge ${info.bridgeVersion} installed` : 'Bridge not installed';
+  const upgrade = info.bridgeVersion === '0.1.0' ? '\nFor per-model context windows, close Antigravity, restore the original, then prepare and install the new integration.' : '';
+  $('#install-status').textContent = `Antigravity ${info.version} · ${info.supported ? 'Compatible module layout' : 'Unsupported version or modified layout'}\n${runtime} · ${running ? 'Antigravity is running.' : 'Antigravity is closed.'}${upgrade}`;
   $('#apply').disabled = !prepared || running || info.installed || !info.supported;
   $('#restore').disabled = !info.installed || running;
-  $('#prepare').disabled = !info.supported || info.installed;
+  $('#prepare').disabled = !info.supported || info.bridgeVersion === '0.1.3';
   return info;
 }
 
@@ -172,7 +174,7 @@ $('#profile-form').onsubmit = async event => {
       apiMode: $('#api-mode').value, spoofOpenCode: $('#spoof-opencode').checked, apiKey: $('#api-key').value, clearKey: $('#clear-key').checked,
       headers: $('#custom-headers').value.trim() ? JSON.parse($('#custom-headers').value) : undefined,
       enabled: $('#profile-enabled').checked, timeoutMs: Number($('#timeout').value) * 1000, models });
-    closeEditor(); render(); notify('Provider saved. Connection settings apply to the next request; restart Antigravity only to refresh the model list.');
+    closeEditor(); render(); notify('Provider saved. Restart Antigravity to refresh the model list and context windows. The meter updates on the next response.');
   } catch (error) { $('#form-error').textContent = error.message; $('#form-error').hidden = false; }
   finally { $('#save-profile').disabled = false; }
 };
@@ -189,7 +191,7 @@ $('#prepare').onclick = () => action(async () => {
   $('#plan').hidden = false;
   $('#plan').textContent = `Prepared for Antigravity ${plan.version}\n${plan.directory}\n\nChanged entries:\n${plan.files.join('\n')}\n\nOriginal SHA-256: ${plan.sourceSha256}\nPrepared SHA-256: ${plan.stagedSha256}`;
   await inspect();
-  notify('Integration prepared. Antigravity keeps running. Install after its work finishes and you close it.');
+  notify(plan.upgradeFrom ? 'Update prepared from the verified backup. Close Antigravity, restore the original, check again, then install the prepared update.' : 'Integration prepared. Antigravity keeps running. Install after its work finishes and you close it.');
 });
 $('#apply').onclick = () => action(async () => {
   const result = await window.bridge.apply();

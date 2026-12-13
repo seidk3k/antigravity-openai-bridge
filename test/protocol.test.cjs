@@ -114,6 +114,30 @@ test('custom slots avoid placeholder IDs already used by Google and each other',
   assert.equal(catalog.models.google.model, 'MODEL_PLACEHOLDER_M400');
 });
 
+test('the native compaction budget follows each custom context window and assigned slot', () => {
+  const builtin = { model: 'MODEL_PLACEHOLDER_M400', modelExperiments: { experiments: {
+    CASCADE_USE_EXPERIMENT_CHECKPOINTER: { stringValue: '{"max_token_limit":"256000"}' },
+  } } };
+  const catalog = { models: { builtin } };
+  const models = allocateCatalogSlots(catalog, [
+    { id: 'large', slot: 400, contextWindow: 1050000, maxOutputTokens: 128000 },
+    { id: 'small', slot: 401, contextWindow: 4096, maxOutputTokens: 512 },
+  ]);
+  const merged = mergeCatalog(catalog, models);
+  assert.deepEqual(merged.models.builtin, builtin);
+  for (const model of models) {
+    const entry = merged.models[`bridge-${model.id}`];
+    const checkpoint = JSON.parse(entry.modelExperiments.experiments.CASCADE_USE_EXPERIMENT_CHECKPOINTER.stringValue);
+    assert.equal(entry.maxTokens, model.contextWindow);
+    assert.equal(entry.maxOutputTokens, model.maxOutputTokens);
+    assert.equal(checkpoint.max_token_limit, String(model.contextWindow));
+    assert.equal(checkpoint.checkpoint_model, entry.model);
+    assert.equal(checkpoint.strategy, 'CHECKPOINT_STRATEGY_SAME_MODEL');
+    assert.ok(Number(checkpoint.max_output_tokens) <= model.maxOutputTokens);
+    assert.ok(Number(checkpoint.token_threshold) + Number(checkpoint.max_output_tokens) < model.contextWindow);
+  }
+});
+
 test('Responses stream emits text once and tools only from a completed response', () => {
   const translator = new StreamTranslator('responses', new Map([['read', 'read']]));
   assert.equal(translator.accept({ type: 'response.output_text.delta', delta: 'Hello' })[0].candidates[0].content.parts[0].text, 'Hello');

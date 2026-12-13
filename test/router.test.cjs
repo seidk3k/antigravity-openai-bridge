@@ -168,3 +168,20 @@ test('provider redirects are not followed and cancellation aborts upstream work'
   assert.equal(received, true);
   await closePromise;
 });
+
+test('a stalled event stream still times out and closes the provider connection', async t => {
+  const upstream = await server(t, (req, res) => {
+    req.resume();
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write('data: {"choices":[{"delta":{"content":"started"}}]}\n\n');
+  });
+  const model = { id: 'stall', model: 'm', apiMode: 'chat', baseUrl: upstream, timeoutMs: 300, maxOutputTokens: 8192 };
+  const router = await startRouter({ loadModels: () => [model] });
+  t.after(router.close);
+  const guard = AbortSignal.timeout(5000);
+  const response = await fetch(`${router.cloudUrl}/v1internal:streamGenerateContent`, { method: 'POST',
+    body: JSON.stringify(nativeBody('bridge-stall')), signal: guard });
+  assert.equal(response.status, 200);
+  await assert.rejects(response.text());
+  assert.equal(guard.aborted, false);
+});

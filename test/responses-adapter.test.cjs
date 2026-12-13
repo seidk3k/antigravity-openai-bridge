@@ -65,3 +65,32 @@ test('adapter denies browser requests and incorrect keys without contacting the 
   const wrongKey = await fetch(adapter.url + '/responses', { method: 'POST', headers: { authorization: 'Bearer wrong-key' }, body: '{}' });
   assert.equal(wrongKey.status, 401);
 });
+
+test('active Responses streams outlive the idle timeout through both the router and adapter', async t => {
+  const upstream = await fixture(t, (req, res) => {
+    req.resume();
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    const chunk = 'data: {"type":"response.output_text.delta","delta":"a"}\n\n';
+    res.write(chunk);
+    let remaining = 8;
+    const timer = setInterval(() => {
+      if (--remaining) res.write(chunk);
+      else {
+        clearInterval(timer);
+        res.end('data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n');
+      }
+    }, 75);
+    res.on('close', () => clearInterval(timer));
+  });
+  const timeoutMs = 350;
+  const adapter = await startResponsesAdapter({ state: { upstreamBaseUrl: upstream, token: 'fixture', timeoutMs }, loadCredentials: () => ({}) });
+  t.after(adapter.close);
+  const model = { id: 'long', model: 'fixture', apiMode: 'responses', baseUrl: adapter.url, timeoutMs, maxOutputTokens: 8192 };
+  const router = await startRouter({ loadModels: () => [model] });
+  t.after(router.close);
+  const response = await fetch(`${router.cloudUrl}/v1internal:streamGenerateContent`, { method: 'POST',
+    body: JSON.stringify({ model: 'bridge-long', request: { contents: [] } }), signal: AbortSignal.timeout(5000) });
+  const events = (await response.text()).trim().split('\n\n').map(line => JSON.parse(line.slice(6)).response.candidates[0]);
+  assert.equal(events.flatMap(e => e.content.parts).map(p => p.text).join(''), 'aaaaaaaa');
+  assert.equal(events.at(-1).finishReason, 'STOP');
+});

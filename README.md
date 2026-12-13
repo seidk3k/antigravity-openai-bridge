@@ -80,9 +80,18 @@ It does not add a Google multi-account switcher or pool account quotas.
 8. Open Antigravity normally and choose your custom model in the conversation
    model picker. Choose a built-in model whenever you want to use your Google plan.
 
-Restart Antigravity when convenient after adding or removing model entries so its
-cached model picker refreshes. Provider URL/key changes are read for subsequent
-requests; an already running request retains its original configuration.
+### Updating an existing integration
+
+Open manager **v0.1.3** and select **Integration → Prepare integration**. The
+manager stages the update from the checksum-verified original backup while
+Antigravity can still be open. When ready, close Antigravity yourself, select
+**Restore original**, check the installation again, and install the prepared
+update. Reopen Antigravity and start a new conversation to load the new model
+limits. Existing conversation and provider data are not overwritten.
+
+Restart Antigravity after adding or removing model entries so its cached model
+picker and context settings refresh. Provider URL/key changes are read for
+subsequent requests; an already running request retains its original configuration.
 
 ## Provider examples
 
@@ -106,6 +115,11 @@ OS encryption and is included with supported Windows installations.
 
 - **Context window:** the actual context capacity of the upstream model. The
   output limit must be no more than half the context window for this integration.
+  The picker, context meter, and compaction/checkpoint budget follow this setting
+  after refreshing the model catalog and starting a new conversation.
+  Antigravity reserves the configured maximum output from the prompt capacity
+  shown in the context meter. For example, a 1,050,000-token total window with a
+  128,000-token output limit shows up to 922,000 prompt tokens.
 - **Maximum output tokens:** caps each generation. Start with 8192 if supported.
 - **Reasoning effort:** leave on **Provider default** unless your API supports the
   selected value. Includes **max**, which is sent literally as `max` in both API
@@ -140,8 +154,14 @@ before the indicator appears; an empty new conversation may show no ring yet.
 
 The manager uses Antigravity's authenticated local settings API to change only
 this preference. Its other appearance, tool-permission, and account settings are
-preserved. The existing native integration supports these manager additions;
-there is no need to reinstall it.
+preserved. The existing integration supports the meter and manager additions.
+
+To update an older installation's per-model checkpoint/compaction budget, prepare
+the new integration, close Antigravity, select **Restore original**, recheck the
+installation, and install the prepared integration. The verified original backup
+is used to stage the update; conversation data is not changed. After reopening
+Antigravity, start a new conversation with the custom model and verify capacity
+after its first completed response.
 
 ## Chats and tools
 
@@ -252,6 +272,7 @@ credentials in the manager. The encrypted file is bound to your Windows user.
 | Custom model is missing | Confirm provider/model are enabled, check integration status, then restart Antigravity. |
 | HTTP 401/403 from provider | Replace the API key, check required headers, and verify model access. |
 | HTTP 404 from provider | Check the exact model ID and base URL prefix. |
+| Context meter shows a smaller window | Start a new chat after updating the integration. Existing conversations retain their checkpoint settings; verify again after the new chat's first response. |
 | Provider rejects a parameter | Use its supported API mode, reasoning effort, and token limit parameter. |
 | Empty or truncated response | Increase the output limit within the real model context budget. |
 | Tool history mismatch | Start a new conversation after switching providers. |

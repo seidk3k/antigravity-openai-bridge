@@ -62,6 +62,9 @@ async function forwardCustom(model, body, stream, res, controller) {
     const type = String(response.headers['content-type'] || '');
     const envelope = value => ({ response: value, traceId: '', metadata: {} });
     if (stream && type.includes('text/event-stream')) {
+      // Once streaming starts, transport.request enforces socket inactivity.
+      // A healthy response may take much longer than one timeout interval.
+      clearTimeout(timeout);
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
       const translator = new StreamTranslator(model.apiMode, names);
       for await (const event of parseSSE(response)) {
@@ -120,6 +123,7 @@ async function startRouter({ loadModels, cloudOrigin = GOOGLE_CLOUD, genaiOrigin
         const id = data.model || data.modelId || data.model_id;
         const model = models.find(m => matchesModel(m, id));
         if (model) {
+          clearTimeout(deadline); // forwardCustom owns the provider timeout.
           await forwardCustom(model, data.request || data, route.includes('streamGenerateContent'), res, controller);
           return;
         }

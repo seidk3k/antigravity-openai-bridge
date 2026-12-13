@@ -73,6 +73,8 @@ async function startResponsesAdapter({ state, loadCredentials, onStatus = () => 
         reply(res, response.statusCode >= 400 ? response.statusCode : 502, { error: { message: `Coding gateway returned HTTP ${response.statusCode}.` } }); return;
       }
       const type = String(response.headers['content-type'] || 'application/json');
+      // The transport's idle timeout remains active while the gateway streams.
+      if (type.includes('text/event-stream')) clearTimeout(timer);
       if (req.method === 'GET' || stream || !type.includes('text/event-stream')) {
         res.writeHead(response.statusCode, { 'content-type': type, 'cache-control': 'no-store' });
         await pipeline(response, res, { signal: controller.signal });
