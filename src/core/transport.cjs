@@ -10,13 +10,26 @@ const agents = {
   'http:': new http.Agent({ keepAlive: true, proxyEnv: process.env }),
   'https:': new https.Agent({ keepAlive: true, proxyEnv: process.env }),
 };
+const proxyAgents = new Map();
+
+function agentFor(protocol, proxy) {
+  if (!proxy) return agents[protocol];
+  const key = `${protocol}|${proxy}`;
+  if (!proxyAgents.has(key)) {
+    const proxyEnv = { HTTP_PROXY: proxy, HTTPS_PROXY: proxy, NO_PROXY: '127.0.0.1,localhost,::1' };
+    proxyAgents.set(key, protocol === 'https:'
+      ? new https.Agent({ keepAlive: true, proxyEnv })
+      : new http.Agent({ keepAlive: true, proxyEnv }));
+  }
+  return proxyAgents.get(key);
+}
 
 function request(url, options = {}) {
   return new Promise((resolve, reject) => {
     const target = new URL(url);
     const client = target.protocol === 'https:' ? https : http;
-    const req = client.request(target, { method: options.method || 'POST', headers: options.headers, agent: agents[target.protocol],
-      signal: options.signal }, response => {
+    const req = client.request(target, { method: options.method || 'POST', headers: options.headers,
+      agent: agentFor(target.protocol, options.proxy), signal: options.signal }, response => {
       // Node does not follow redirects: credentials never migrate to another origin.
       resolve(response);
     });

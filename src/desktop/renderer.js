@@ -137,11 +137,11 @@ async function inspect() {
   const info = await window.bridge.inspect($('#install-dir').value);
   running = info.running;
   const runtime = info.installed ? `Bridge ${info.bridgeVersion} installed` : 'Bridge not installed';
-  const upgrade = info.bridgeVersion === '0.1.0' ? '\nFor per-model context windows, close Antigravity, restore the original, then prepare and install the new integration.' : '';
+  const upgrade = info.canUpgrade ? '\nPrepare the update, close Antigravity, restore the original and install the prepared integration. An updated Xingchi adapter also works with the existing integration.' : '';
   $('#install-status').textContent = `Antigravity ${info.version} · ${info.supported ? 'Compatible module layout' : 'Unsupported version or modified layout'}\n${runtime} · ${running ? 'Antigravity is running.' : 'Antigravity is closed.'}${upgrade}`;
   $('#apply').disabled = !prepared || running || info.installed || !info.supported;
   $('#restore').disabled = !info.installed || running;
-  $('#prepare').disabled = !info.supported || info.bridgeVersion === '0.1.3';
+  $('#prepare').disabled = !info.supported || (info.installed && !info.canUpgrade);
   return info;
 }
 
@@ -199,7 +199,7 @@ $('#apply').onclick = () => action(async () => {
 });
 $('#restore').onclick = () => action(async () => {
   const result = await window.bridge.restore($('#install-dir').value);
-  if (!result.canceled) { prepared = false; await inspect(); notify('Original Antigravity archive restored. API profiles were kept.'); }
+  if (!result.canceled) { await inspect(); notify(prepared ? 'Original restored. You can now install the prepared update.' : 'Original Antigravity archive restored. API profiles were kept.'); }
 });
 $('#docs').onclick = () => action(() => window.bridge.openDocs());
 $('#enable-context').onclick = () => action(async () => {

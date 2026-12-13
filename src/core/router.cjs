@@ -6,6 +6,8 @@ const zlib = require('node:zlib');
 const { once } = require('node:events');
 const { endpoint, OPENCODE_USER_AGENT } = require('./config.cjs');
 const { request, readLimited, parseSSE } = require('./transport.cjs');
+const { systemProxy } = require('./system-proxy.cjs');
+const { compressResponsesInput } = require('./turn-guard.cjs');
 const { matchesModel, allocateCatalogSlots, mergeCatalog, toChatRequest, toResponsesRequest, fromChatResponse, fromResponsesResponse, StreamTranslator } = require('./protocol.cjs');
 
 const GOOGLE_CLOUD = 'https://daily-cloudcode-pa.googleapis.com';
@@ -41,6 +43,7 @@ function providerHeaders(model, body) {
 async function providerRequest(model, nativeBody, stream, signal) {
   const { payload: chat, names } = toChatRequest(nativeBody, model, stream);
   const payload = model.apiMode === 'responses' ? toResponsesRequest(chat) : chat;
+  if (model.apiMode === 'responses') payload.input = compressResponsesInput(payload.input, model.baseUrl);
   const body = Buffer.from(JSON.stringify(payload));
   const response = await request(endpoint(model.baseUrl, model.apiMode === 'responses' ? 'responses' : 'chat/completions'), {
     method: 'POST', body, headers: providerHeaders(model, body), timeoutMs: model.timeoutMs, signal,
@@ -93,10 +96,32 @@ function decodeResponse(bytes, encoding) {
   return bytes;
 }
 
+function googleHost(hostname) {
+  return /(^|\.)googleapis\.com$/i.test(hostname) || /(^|\.)google\.com$/i.test(hostname);
+}
+
+async function googleRequest(target, options, proxy, fallbackDirect) {
+  if (!proxy) return request(target, options);
+  try {
+    const upstream = await request(target, { ...options, proxy });
+    // A proxy that answered with its own gateway error must not hide a direct
+    // Google route. Generation requests are never replayed.
+    if (fallbackDirect && upstream.statusCode >= 500) {
+      upstream.destroy();
+      return request(target, options);
+    }
+    return upstream;
+  } catch (error) {
+    if (!fallbackDirect || error.name === 'AbortError') throw error;
+    return request(target, options);
+  }
+}
+
 async function startRouter({ loadModels, cloudOrigin = GOOGLE_CLOUD, genaiOrigin = GOOGLE_GENAI, onDiagnostic = () => {} }) {
   const token = crypto.randomBytes(32).toString('hex');
   const prefix = `/bridge/${token}`;
   const catalogSlots = new Map();
+  const googleProxy = process.env.AG_BRIDGE_NO_GOOGLE_PROXY === '1' ? '' : systemProxy();
   let base;
   const server = http.createServer(async (req, res) => {
     const controller = new AbortController();
@@ -143,8 +168,10 @@ async function startRouter({ loadModels, cloudOrigin = GOOGLE_CLOUD, genaiOrigin
       const headers = transportHeaders(req.headers);
       headers['content-length'] = String(raw.length);
       headers['accept-encoding'] = 'identity';
-      const upstream = await request(target, { method: req.method, body: raw, headers, signal: controller.signal, timeoutMs: 180000 });
       const metadata = lane === 'cloud' && !generation;
+      const proxy = googleHost(target.hostname) ? googleProxy : '';
+      const upstream = await googleRequest(target, { method: req.method, body: raw, headers, signal: controller.signal,
+        timeoutMs: 180000 }, proxy, metadata);
       if (metadata && upstream.statusCode === 200 && String(upstream.headers['content-type']).includes('json')) {
         let bytes = decodeResponse(await readLimited(upstream), upstream.headers['content-encoding']);
         try {

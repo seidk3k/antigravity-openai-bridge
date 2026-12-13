@@ -9,9 +9,9 @@ const { parseArchive, readEntry, rewriteArchive } = require('./asar.cjs');
 const { CONFIG_DIR, atomicWrite } = require('./config.cjs');
 
 const SUPPORTED_VERSION = '2.39.0';
-const RUNTIME_VERSION = '0.1.3';
+const RUNTIME_VERSION = '0.1.4';
 const MARKER = `/* antigravity-openai-bridge:${RUNTIME_VERSION} */`;
-const LEGACY_MARKER = '/* antigravity-openai-bridge:0.1.0 */';
+const runtimeVersion = source => /\/\* antigravity-openai-bridge:(\d+\.\d+\.\d+) \*\//.exec(source)?.[1] ?? null;
 const START_ANCHOR = 'async function startLanguageServer(port, csrf, options = {}) {';
 const ENV_ANCHOR = 'const env = { ...process.env, ...loginShellEnv };';
 const sha256 = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -29,17 +29,18 @@ function inspect(installDir) {
   const manifest = JSON.parse(readEntry(archive, 'package.json').toString('utf8'));
   const ls = readEntry(archive, 'dist/languageServer.js').toString('utf8');
   const defaults = readEntry(archive, 'dist/lsDefaults.js').toString('utf8');
-  const bridgeVersion = ls.includes(MARKER) ? RUNTIME_VERSION : ls.includes(LEGACY_MARKER) ? '0.1.0' : null;
+  const bridgeVersion = runtimeVersion(ls);
   const installed = Boolean(bridgeVersion);
+  const canUpgrade = ['0.1.0', '0.1.3'].includes(bridgeVersion);
   const supported = manifest.name === 'antigravity' && manifest.version === SUPPORTED_VERSION &&
     ls.split(START_ANCHOR).length === 2 && ls.split(ENV_ANCHOR).length === 2 &&
     defaults.includes("exports.LS_CLOUD_CODE_ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com'") &&
     defaults.includes("exports.LS_API_SERVER_URL = 'https://generativelanguage.googleapis.com'");
-  return { root, archivePath, version: manifest.version, installed, bridgeVersion, supported, sha256: sha256(archivePath) };
+  return { root, archivePath, version: manifest.version, installed, bridgeVersion, canUpgrade, supported, sha256: sha256(archivePath) };
 }
 
 function matchingBackup(info) {
-  if (!info.installed || info.bridgeVersion === RUNTIME_VERSION) return null;
+  if (!info.canUpgrade) return null;
   const resources = path.join(info.root, 'resources');
   for (const name of fs.readdirSync(resources).filter(item => /^openai-bridge-backup-[a-f0-9]{16}$/.test(item))) {
     const backupDir = path.join(resources, name);
@@ -55,7 +56,7 @@ function matchingBackup(info) {
       const ls = readEntry(original, 'dist/languageServer.js').toString('utf8');
       const defaults = readEntry(original, 'dist/lsDefaults.js').toString('utf8');
       const supported = manifest.name === 'antigravity' && manifest.version === SUPPORTED_VERSION &&
-        !ls.includes(MARKER) && !ls.includes(LEGACY_MARKER) && ls.split(START_ANCHOR).length === 2 &&
+        !runtimeVersion(ls) && ls.split(START_ANCHOR).length === 2 &&
         ls.split(ENV_ANCHOR).length === 2 &&
         defaults.includes("exports.LS_CLOUD_CODE_ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com'") &&
         defaults.includes("exports.LS_API_SERVER_URL = 'https://generativelanguage.googleapis.com'");
@@ -93,7 +94,7 @@ function prepare(installDir, { stageRoot = path.join(CONFIG_DIR, 'staging') } = 
   ls = ls.replace(ENV_ANCHOR, `${ENV_ANCHOR}\n        Object.assign(env, require('./openai-bridge/bootstrap.cjs').childEnv());`);
   const replacements = { 'dist/languageServer.js': ls };
   const core = __dirname;
-  for (const name of ['config.cjs', 'credentials.cjs', 'protocol.cjs', 'transport.cjs', 'router.cjs']) {
+  for (const name of ['config.cjs', 'credentials.cjs', 'protocol.cjs', 'transport.cjs', 'system-proxy.cjs', 'turn-guard.cjs', 'router.cjs']) {
     replacements[`dist/openai-bridge/core/${name}`] = fs.readFileSync(path.join(core, name));
   }
   replacements['dist/openai-bridge/bootstrap.cjs'] = fs.readFileSync(path.join(core, '..', 'runtime', 'bootstrap.cjs'));

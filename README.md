@@ -82,7 +82,7 @@ It does not add a Google multi-account switcher or pool account quotas.
 
 ### Updating an existing integration
 
-Open manager **v0.1.3** and select **Integration → Prepare integration**. The
+Open the latest manager and select **Integration → Prepare integration**. The
 manager stages the update from the checksum-verified original backup while
 Antigravity can still be open. When ready, close Antigravity yourself, select
 **Restore original**, check the installation again, and install the prepared
@@ -324,6 +324,37 @@ To remove the adapter and its sign-in entry and restore the upstream URL:
 ```powershell
 node scripts/responses-adapter.cjs --disable
 ```
+
+### Long Xingchi conversations
+
+Xingchi can reject a conversation with `session_turn_limit_exceeded` at 100
+model turns, even if the context meter shows free space. For Responses requests
+to `xingchiapi.com` and `api.xingchiapi.com`, the bridge compresses older turns
+once the conversation reaches 100 model turns. The most recent 20 turns stay in
+their native format. Parallel tool calls in a single model response count as one
+turn. The local adapter checks the upstream hostname, so the same behavior
+applies when the saved profile points to localhost.
+
+Compression keeps user requests, visible replies, tool names, arguments and
+results, but shortens long strings and drops images from older turns. The digest
+is capped at roughly 50,000 characters. It keeps user requests and assistant
+text first, and discards older tool detail before either. Private reasoning is
+excluded. Recent turns, including their attachments, are passed through
+unchanged. If the latest user request is older than the recent turns because a
+long tool run followed it, the bridge keeps that request native as well, with
+its attachments. This changes only the outgoing request. Antigravity owns the
+original conversation and its token-based compaction. Previously summarized
+messages remain summaries.
+
+After updating the adapter, use **Retry** in the same chat. The adapter's local
+status file counts transformed requests under `guarded` and reports a sanitized
+`lastFailure` category for HTTP errors. It never stores the provider error text.
+
+Google account and model-catalog requests use the system proxy when one is
+configured, matching Antigravity's own network path. If a proxy is unavailable,
+metadata requests fall back to a direct Google connection. Provider requests
+are never sent through the Google proxy. Set `AG_BRIDGE_NO_GOOGLE_PROXY=1` to
+disable this routing for troubleshooting.
 
 ## Development
 

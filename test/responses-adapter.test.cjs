@@ -66,6 +66,42 @@ test('adapter denies browser requests and incorrect keys without contacting the 
   assert.equal(wrongKey.status, 401);
 });
 
+test('gateway rejections report a category without retaining echoed request text or credentials', async t => {
+  const upstream = await fixture(t, (req, res) => {
+    req.resume();
+    res.writeHead(400, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { code: 'context_length_exceeded', message: 'private-prompt sample-key' } }));
+  });
+  let last;
+  const adapter = await startResponsesAdapter({ state: { upstreamBaseUrl: upstream, token: 'fixture' },
+    loadCredentials: () => ({ apiKey: 'sample-key' }), onStatus: report => { last = report; } });
+  t.after(adapter.close);
+  const response = await fetch(adapter.url + '/responses', { method: 'POST', headers: { authorization: 'Bearer sample-key' },
+    body: JSON.stringify({ input: 'private-prompt' }) });
+  assert.equal(response.status, 400);
+  const result = await response.text();
+  assert.equal(last.lastFailure.category, 'context_length');
+  assert.equal(last.lastFailure.status, 400);
+  assert.doesNotMatch(JSON.stringify({ last, result }), /private-prompt|sample-key/);
+});
+
+test('the gateway turn limit takes precedence over generic context window advice', async t => {
+  const upstream = await fixture(t, (req, res) => {
+    req.resume();
+    res.writeHead(400, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { code: 'session_turn_limit_exceeded', type: 'invalid_request_error',
+      message: '100 turns reached. Compact the model context window.' } }));
+  });
+  let last;
+  const adapter = await startResponsesAdapter({ state: { upstreamBaseUrl: upstream, token: 'fixture' },
+    loadCredentials: () => ({}), onStatus: report => { last = report; } });
+  t.after(adapter.close);
+  const response = await fetch(adapter.url + '/responses', { method: 'POST', body: '{}' });
+  assert.equal(response.status, 400);
+  await response.text();
+  assert.equal(last.lastFailure.category, 'session_turn_limit');
+});
+
 test('active Responses streams outlive the idle timeout through both the router and adapter', async t => {
   const upstream = await fixture(t, (req, res) => {
     req.resume();

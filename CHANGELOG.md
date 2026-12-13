@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.4 — 2026-12-13
+
+- Keep long Xingchi Responses conversations usable by compressing older model turns once the request reaches 100 turns. The original chat stays in Antigravity.
+- Keep the latest 20 turns native, and keep the latest user request native even when a long tool run has pushed it outside that window. Build a bounded digest that prefers user requests and assistant text, dropping older tool detail first. Private reasoning is excluded.
+- Apply the same logic to the detached Responses adapter, including native compaction requests. Distinguish the gateway's turn limit from its token limit in local diagnostics.
+- Route Google account and model-catalog metadata through the system proxy, with a direct fallback, so a working desktop proxy also covers sign-in.
+- Support preparing updates from the 0.1.3 runtime and retain the prepared update after restoring the original archive.
+
 ## 0.1.3 — 2026-12-13
 
 - Pass each custom model's configured context limit to Antigravity's native checkpoint/compaction planner, not only the picker catalog.
