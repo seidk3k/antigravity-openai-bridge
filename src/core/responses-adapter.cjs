@@ -10,8 +10,11 @@ const { ConfigStore, CONFIG_DIR, atomicWrite, endpoint, normalizeBaseUrl } = req
 const { createCredentialStorage } = require('./credentials.cjs');
 const { request, readLimited, parseSSE } = require('./transport.cjs');
 const { compressResponsesInput } = require('./turn-guard.cjs');
+const { responsesSessionKey } = require('./session-key.cjs');
 
 const STATE_NAME = 'responses-adapter.json';
+const CACHE_PAUSE_MESSAGE = 'The provider paused GPT models because the recent prompt-cache hit rate is below its limit. Wait for the pause window or use a different API key.';
+const CACHE_PAUSE_COOLDOWN_MS = 15 * 60 * 1000;
 const runtimeFile = directory => path.join(directory, 'responses-adapter-runtime.json');
 const adapterUrl = state => `http://127.0.0.1:${state.port}/${state.token}/v1`;
 
@@ -34,6 +37,7 @@ async function failureCategory(response) {
     const message = error && typeof error === 'object'
       ? [error.code, error.type, error.param, error.message].join(' ') : text;
     if (error?.code === 'session_turn_limit_exceeded' || /\bsession_turn_limit_exceeded\b/i.test(message)) return 'session_turn_limit';
+    if (/low[_ -]?cache|cache.{0,32}(?:hit|rate|paused|disabled|blocked)|缓存命中/i.test(message)) return 'cache';
     if (/context[_ -](?:length|window)|too many tokens|maximum.*tokens|input.{0,30}too long|exceeds.{0,30}token|上下文/i.test(message)) return 'context_length';
     if (/request.{0,40}(?:large|size|limit)|body.{0,40}(?:large|limit)|payload too large|content length/i.test(message)) return 'request_size';
     if (/tool[_ -]?call|function[_ -]?call|call_id|tool output/i.test(message)) return 'tool_history';
@@ -53,6 +57,7 @@ async function failureCategory(response) {
 async function startResponsesAdapter({ state, loadCredentials, onStatus = () => {} }) {
   const upstream = normalizeBaseUrl(state.upstreamBaseUrl);
   const counters = { requests: 0, streamed: 0, buffered: 0, failures: 0 };
+  let cachePause = { hash: '', until: 0 };
   let address;
   const server = http.createServer(async (req, res) => {
     const controller = new AbortController();
@@ -77,19 +82,30 @@ async function startResponsesAdapter({ state, loadCredentials, onStatus = () => 
       if (expected && req.headers.authorization !== expected) {
         reply(res, 401, { error: { message: 'Adapter authentication failed.' } }); return;
       }
+      const credentialValue = customAuthorization?.[1] || (credentials.apiKey ? `Bearer ${credentials.apiKey}` : '');
+      const credentialHash = credentialValue
+        ? crypto.createHash('sha256').update(credentialValue).digest('hex').slice(0, 16) : '';
       let stream = false;
       let bytes;
       if (req.method === 'POST') {
         const data = JSON.parse((await readLimited(req, 32 * 1024 * 1024)).toString('utf8'));
         stream = data.stream === true;
+        counters.requests++;
+        counters[stream ? 'streamed' : 'buffered']++;
+        if (credentialHash && cachePause.hash === credentialHash && cachePause.until > Date.now()) {
+          counters.cacheBlocked = (counters.cacheBlocked || 0) + 1;
+          reply(res, 429, { error: { code: 'cache_paused', message: CACHE_PAUSE_MESSAGE } }); return;
+        }
+        if (!data.prompt_cache_key) {
+          const sessionKey = responsesSessionKey(data);
+          if (sessionKey) data.prompt_cache_key = sessionKey;
+        }
         const input = compressResponsesInput(data.input, upstream);
         if (input !== data.input) {
           counters.guarded = (counters.guarded || 0) + 1;
           data.input = input;
         }
         bytes = Buffer.from(JSON.stringify({ ...data, stream: true, store: false }));
-        counters.requests++;
-        counters[stream ? 'streamed' : 'buffered']++;
       }
       const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
       if (credentials.apiKey) headers.authorization = `Bearer ${credentials.apiKey}`;
@@ -100,8 +116,16 @@ async function startResponsesAdapter({ state, loadCredentials, onStatus = () => 
       });
       if (response.statusCode < 200 || response.statusCode >= 300) {
         counters.failures++;
-        counters.lastFailure = { status: response.statusCode, category: await failureCategory(response),
+        const category = await failureCategory(response);
+        if (category === 'cache') {
+          counters.cachePauses = (counters.cachePauses || 0) + 1;
+          if (credentialHash) cachePause = { hash: credentialHash, until: Date.now() + CACHE_PAUSE_COOLDOWN_MS };
+        }
+        counters.lastFailure = { status: response.statusCode, category,
           requestBytes: bytes?.length || 0, at: new Date().toISOString() };
+        if (category === 'cache') {
+          reply(res, 429, { error: { code: 'cache_paused', message: CACHE_PAUSE_MESSAGE } }); return;
+        }
         reply(res, response.statusCode >= 400 ? response.statusCode : 502, { error: { message: `Coding gateway returned HTTP ${response.statusCode}.` } }); return;
       }
       const type = String(response.headers['content-type'] || 'application/json');
@@ -147,7 +171,7 @@ async function ensureResponsesAdapter(directory = CONFIG_DIR) {
   // can close without deleting files needed by its detached helper.
   const runtimeDir = path.join(directory, 'responses-adapter-runtime');
   fs.mkdirSync(runtimeDir, { recursive: true });
-  for (const name of ['turn-guard.cjs', 'config.cjs', 'credentials.cjs', 'transport.cjs', 'responses-adapter.cjs']) {
+  for (const name of ['turn-guard.cjs', 'session-key.cjs', 'config.cjs', 'credentials.cjs', 'transport.cjs', 'responses-adapter.cjs']) {
     fs.copyFileSync(path.join(__dirname, name), path.join(runtimeDir, name));
   }
   const child = spawn(process.execPath, [path.join(runtimeDir, 'responses-adapter.cjs'), directory], {

@@ -33,6 +33,7 @@ test('ASAR rewrite is readable by Electron tooling and preserves unpacked files'
   const patched = parseArchive(stage);
   assert.match(readEntry(patched, 'dist/languageServer.js').toString(), /beforeStart\(\)/);
   assert.ok(readEntry(patched, 'dist/openai-bridge/core/turn-guard.cjs').equals(fs.readFileSync('src/core/turn-guard.cjs')));
+  assert.ok(readEntry(patched, 'dist/openai-bridge/core/session-key.cjs').equals(fs.readFileSync('src/core/session-key.cjs')));
   assert.ok(readEntry(patched, 'dist/openai-bridge/core/system-proxy.cjs').equals(fs.readFileSync('src/core/system-proxy.cjs')));
   assert.equal(f.asar.extractFile(stage, path.join('dist', 'openai-bridge', 'bootstrap.cjs')).toString().includes('startRouter'), true);
   assert.equal(f.asar.statFile(stage, path.join('native', 'binary.node')).unpacked, true);
@@ -67,7 +68,7 @@ test('restore refuses to overwrite external application modifications', async t 
   assert.equal(sha256(f.archive), changed);
 });
 
-for (const legacy of ['0.1.0', '0.1.3']) test(`a ${legacy} installation prepares its update from a checksum-verified original backup`, async t => {
+for (const legacy of ['0.1.0', '0.1.3', '0.1.4']) test(`a ${legacy} installation prepares its update from a checksum-verified original backup`, async t => {
   const f = await fixture(t);
   const originalSha = sha256(f.archive);
   const legacyDirectory = path.join(f.install, 'resources', `openai-bridge-backup-${originalSha.slice(0, 16)}`);

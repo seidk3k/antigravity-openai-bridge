@@ -346,6 +346,15 @@ its attachments. This changes only the outgoing request. Antigravity owns the
 original conversation and its token-based compaction. Previously summarized
 messages remain summaries.
 
+Each request also receives a stable `prompt_cache_key` derived from the oldest
+part of the conversation. The key survives new turns and tool results, and the
+digest boundary moves in fixed 20-turn blocks, so the compressed prefix stays
+byte-identical while the recent tail grows. This keeps the gateway's prompt
+cache warm instead of invalidating it on every turn. If Xingchi still reports
+its low-cache pause, the adapter stops sending requests for that credential for
+15 minutes and reports `cache_paused` locally. Changing the API key bypasses
+that local pause immediately.
+
 After updating the adapter, use **Retry** in the same chat. The adapter's local
 status file counts transformed requests under `guarded` and reports a sanitized
 `lastFailure` category for HTTP errors. It never stores the provider error text.

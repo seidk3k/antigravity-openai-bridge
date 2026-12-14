@@ -34,10 +34,15 @@ function compressBoundary(input) {
       recorded = false;
     }
   }
-  if (starts.length < COMPRESS_AT) return 0;
-  let cut = starts.length - KEEP_RECENT;
+  const total = starts.length;
+  if (total < COMPRESS_AT) return 0;
+  // Move the digest boundary in whole KEEP_RECENT blocks. Within a block the
+  // digest is byte-identical and only the native tail grows, so the gateway's
+  // prompt cache can reuse the entire prefix. The tail is at most 2*KEEP_RECENT
+  // turns, and the digest changes once per block instead of on every turn.
+  let cut = Math.floor((total - KEEP_RECENT) / KEEP_RECENT) * KEEP_RECENT;
   // A delayed parallel result must stay on the same side as its call.
-  while (cut < starts.length && starts[cut] === null) cut++;
+  while (cut < total && starts[cut] === null) cut++;
   return starts[cut] ?? 0;
 }
 

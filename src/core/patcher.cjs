@@ -9,7 +9,7 @@ const { parseArchive, readEntry, rewriteArchive } = require('./asar.cjs');
 const { CONFIG_DIR, atomicWrite } = require('./config.cjs');
 
 const SUPPORTED_VERSION = '2.39.0';
-const RUNTIME_VERSION = '0.1.4';
+const RUNTIME_VERSION = '0.1.5';
 const MARKER = `/* antigravity-openai-bridge:${RUNTIME_VERSION} */`;
 const runtimeVersion = source => /\/\* antigravity-openai-bridge:(\d+\.\d+\.\d+) \*\//.exec(source)?.[1] ?? null;
 const START_ANCHOR = 'async function startLanguageServer(port, csrf, options = {}) {';
@@ -31,7 +31,7 @@ function inspect(installDir) {
   const defaults = readEntry(archive, 'dist/lsDefaults.js').toString('utf8');
   const bridgeVersion = runtimeVersion(ls);
   const installed = Boolean(bridgeVersion);
-  const canUpgrade = ['0.1.0', '0.1.3'].includes(bridgeVersion);
+  const canUpgrade = ['0.1.0', '0.1.3', '0.1.4'].includes(bridgeVersion);
   const supported = manifest.name === 'antigravity' && manifest.version === SUPPORTED_VERSION &&
     ls.split(START_ANCHOR).length === 2 && ls.split(ENV_ANCHOR).length === 2 &&
     defaults.includes("exports.LS_CLOUD_CODE_ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com'") &&
@@ -94,7 +94,7 @@ function prepare(installDir, { stageRoot = path.join(CONFIG_DIR, 'staging') } = 
   ls = ls.replace(ENV_ANCHOR, `${ENV_ANCHOR}\n        Object.assign(env, require('./openai-bridge/bootstrap.cjs').childEnv());`);
   const replacements = { 'dist/languageServer.js': ls };
   const core = __dirname;
-  for (const name of ['config.cjs', 'credentials.cjs', 'protocol.cjs', 'transport.cjs', 'system-proxy.cjs', 'turn-guard.cjs', 'router.cjs']) {
+  for (const name of ['config.cjs', 'credentials.cjs', 'protocol.cjs', 'transport.cjs', 'system-proxy.cjs', 'turn-guard.cjs', 'session-key.cjs', 'router.cjs']) {
     replacements[`dist/openai-bridge/core/${name}`] = fs.readFileSync(path.join(core, name));
   }
   replacements['dist/openai-bridge/bootstrap.cjs'] = fs.readFileSync(path.join(core, '..', 'runtime', 'bootstrap.cjs'));

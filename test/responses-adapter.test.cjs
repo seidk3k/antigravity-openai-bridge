@@ -130,3 +130,61 @@ test('active Responses streams outlive the idle timeout through both the router 
   assert.equal(events.flatMap(e => e.content.parts).map(p => p.text).join(''), 'aaaaaaaa');
   assert.equal(events.at(-1).finishReason, 'STOP');
 });
+
+test('the adapter derives a stable prompt cache key and keeps a client key', async t => {
+  const keys = [];
+  const upstream = await fixture(t, async (req, res) => {
+    const chunks = []; for await (const chunk of req) chunks.push(chunk);
+    keys.push(JSON.parse(Buffer.concat(chunks)).prompt_cache_key);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ output: [] }));
+  });
+  const adapter = await startResponsesAdapter({ state: { upstreamBaseUrl: upstream, token: 'fixture' },
+    loadCredentials: () => ({}) });
+  t.after(adapter.close);
+  const send = body => fetch(adapter.url + '/responses', { method: 'POST', body: JSON.stringify(body) });
+  const input = [{ role: 'user', content: 'Fix the bug' }];
+  await (await send({ input })).text();
+  await (await send({ input: [...input, { role: 'assistant', content: 'Checking' },
+    { type: 'function_call', call_id: 'call_1', name: 'read', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'call_1', output: 'ok' }] })).text();
+  await (await send({ input, prompt_cache_key: 'client-session' })).text();
+  assert.match(keys[0], /^ag_[a-f0-9]{40}$/);
+  assert.equal(keys[1], keys[0]);
+  assert.equal(keys[2], 'client-session');
+});
+
+test('a cache pause is reported and briefly stops repeated upstream calls', async t => {
+  let upstreamCalls = 0;
+  const upstream = await fixture(t, (req, res) => {
+    upstreamCalls++;
+    req.resume();
+    res.writeHead(429, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { code: 'openai_low_cache_paused',
+      message: '当前账号近期 GPT 缓存命中率过低，已暂停调度' } }));
+  });
+  let credentials = { apiKey: 'first-key' };
+  let last;
+  const adapter = await startResponsesAdapter({ state: { upstreamBaseUrl: upstream, token: 'fixture' },
+    loadCredentials: () => credentials, onStatus: report => { last = report; } });
+  t.after(adapter.close);
+  const send = () => fetch(adapter.url + '/responses', { method: 'POST',
+    headers: { authorization: `Bearer ${credentials.apiKey}` }, body: '{}' });
+  const first = await send();
+  assert.equal(first.status, 429);
+  assert.equal((await first.json()).error.code, 'cache_paused');
+  const blocked = await send();
+  assert.equal(blocked.status, 429);
+  assert.equal((await blocked.json()).error.code, 'cache_paused');
+  assert.equal(upstreamCalls, 1);
+  assert.equal(last.cachePauses, 1);
+  assert.equal(last.cacheBlocked, 1);
+  assert.equal(last.lastFailure.category, 'cache');
+  credentials = { apiKey: 'second-key' };
+  const bypass = await send();
+  assert.equal(bypass.status, 429);
+  await bypass.text();
+  assert.equal(upstreamCalls, 2);
+  assert.equal(last.cachePauses, 2);
+});
+

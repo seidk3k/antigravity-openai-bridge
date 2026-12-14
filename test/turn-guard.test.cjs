@@ -38,6 +38,21 @@ test('only Xingchi Responses histories with 100 model turns are compressed', () 
   assert.equal(compressResponsesInput(out, upstream), out);
 });
 
+test('the compressed prefix stays stable while the recent tail grows', () => {
+  const base = compressResponsesInput(turns(COMPRESS_AT), upstream);
+  const stableDigest = digests(base)[0].content[0].text;
+  const firstNative = (COMPRESS_AT - KEEP_RECENT) * 2 + 1;
+  for (let extra = 1; extra < KEEP_RECENT; extra++) {
+    const input = turns(COMPRESS_AT + extra);
+    const out = compressResponsesInput(input, upstream);
+    assert.equal(digests(out)[0].content[0].text, stableDigest);
+    assert.deepEqual(out.slice(1), input.slice(firstNative));
+  }
+  const next = compressResponsesInput(turns(COMPRESS_AT + KEEP_RECENT), upstream);
+  assert.notEqual(digests(next)[0].content[0].text, stableDigest);
+  assert.equal(next.filter(i => i.role === 'assistant').length, KEEP_RECENT);
+});
+
 test('parallel tool calls count as one turn and recent calls stay native', () => {
   const contents = [{ role: 'user', parts: [{ text: 'Inspect the workspace.' }] }];
   for (let i = 0; i < COMPRESS_AT; i++) {

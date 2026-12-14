@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.5 — 2026-12-14
+
+- Send a stable per-conversation `prompt_cache_key` on Responses requests, derived from the oldest ordinary user request, then the first tool call, then the summary opening. The key survives new turns, tool results, and Antigravity's own context summaries.
+- Move the 100-turn compression boundary in fixed 20-turn blocks. The digest stays byte-identical while the recent tail grows, so the gateway can reuse the cached prefix on every turn.
+- Categorize Xingchi's `openai_low_cache_paused` response as `cache`, report `cache_pauses` and blocked requests locally, and stop contacting the provider for that credential for 15 minutes. A changed API key bypasses the local pause immediately.
+- Upgrade directly from the 0.1.4 runtime.
+
 ## 0.1.4 — 2026-12-13
 
 - Keep long Xingchi Responses conversations usable by compressing older model turns once the request reaches 100 turns. The original chat stays in Antigravity.
