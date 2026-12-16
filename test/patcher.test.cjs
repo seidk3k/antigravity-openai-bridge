@@ -8,7 +8,7 @@ const { execFileSync } = require('node:child_process');
 const { parseArchive, readEntry } = require('../src/core/asar.cjs');
 const { prepare, apply, restore, inspect, sha256, RUNTIME_VERSION } = require('../src/core/patcher.cjs');
 
-async function fixture(t) {
+async function fixture(t, version = '2.39.0') {
   const asar = await import('@electron/asar');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-archive-test-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -17,7 +17,7 @@ async function fixture(t) {
   fs.mkdirSync(path.join(source, 'dist'), { recursive: true });
   fs.mkdirSync(path.join(source, 'native'), { recursive: true });
   fs.mkdirSync(path.join(install, 'resources'), { recursive: true });
-  fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify({ name: 'antigravity', version: '2.39.0' }));
+  fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify({ name: 'antigravity', version }));
   fs.writeFileSync(path.join(source, 'dist/languageServer.js'), 'async function startLanguageServer(port, csrf, options = {}) {\nconst env = { ...process.env, ...loginShellEnv };\n}\n');
   fs.writeFileSync(path.join(source, 'dist/lsDefaults.js'), "exports.LS_CLOUD_CODE_ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com';\nexports.LS_API_SERVER_URL = 'https://generativelanguage.googleapis.com';\n");
   fs.writeFileSync(path.join(source, 'native/binary.node'), 'unpacked fixture');
@@ -47,6 +47,22 @@ test('ASAR rewrite is readable by Electron tooling and preserves unpacked files'
   assert.equal(fs.readFileSync(`${f.archive}.unpacked/native/binary.node`, 'utf8'), 'unpacked fixture');
   restore(f.install, { runningCheck: () => false });
   assert.equal(sha256(f.archive), original);
+});
+
+test('Antigravity 2.41.1 layout is supported while other versions stay rejected', async t => {
+  const supported = await fixture(t, '2.41.1');
+  assert.equal(inspect(supported.install).supported, true);
+  const plan = prepare(supported.install, { stageRoot: path.join(supported.root, 'stage') });
+  const staged = parseArchive(path.join(plan.directory, 'app.asar'));
+  assert.match(readEntry(staged, 'dist/languageServer.js').toString(), new RegExp(`antigravity-openai-bridge:${RUNTIME_VERSION.replace(/\./g, '\\.')}`));
+  apply(plan.directory, { runningCheck: () => false });
+  assert.equal(inspect(supported.install).bridgeVersion, RUNTIME_VERSION);
+  restore(supported.install, { runningCheck: () => false });
+  assert.equal(inspect(supported.install).bridgeVersion, null);
+
+  const unsupported = await fixture(t, '2.41.0');
+  assert.equal(inspect(unsupported.install).supported, false);
+  assert.throws(() => prepare(unsupported.install, { stageRoot: path.join(unsupported.root, 'stage') }), /2\.39\.0 and 2\.41\.1/);
 });
 
 test('archive operations bypass Electron asar-aware fs interception', async t => {
@@ -119,7 +135,7 @@ test('restore refuses to overwrite external application modifications', async t 
   assert.equal(sha256(f.archive), changed);
 });
 
-for (const legacy of ['0.1.0', '0.1.3', '0.1.4', '0.1.5']) test(`a ${legacy} installation prepares its update from a checksum-verified original backup`, async t => {
+for (const legacy of ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6']) test(`a ${legacy} installation prepares its update from a checksum-verified original backup`, async t => {
   const f = await fixture(t);
   const originalSha = sha256(f.archive);
   const legacyDirectory = path.join(f.install, 'resources', `openai-bridge-backup-${originalSha.slice(0, 16)}`);

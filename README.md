@@ -7,7 +7,7 @@ The desktop manager stores provider keys, configures models, prepares the
 integration, and restores the original application when needed. Conversations,
 project access, and tool execution stay inside Antigravity.
 
-**Status:** experimental first release for **Antigravity App 2.39.0 on Windows x64**.
+**Status:** experimental release for **Antigravity App 2.39.0 and 2.41.1 on Windows x64**.
 This is an independent interoperability project. Google does not provide an
 official OpenAI BYOK integration for the App. Other Antigravity versions and the
 older VS Code-based Antigravity IDE are not supported by this release.
@@ -247,7 +247,7 @@ credentials in the manager. The encrypted file is bound to your Windows user.
 
 ## Current limitations
 
-- Windows x64 and Antigravity **App 2.39.0** only. Remote SSH/WSL agent hosts,
+- Windows x64 and Antigravity **App 2.39.0 and 2.41.1**. Remote SSH/WSL agent hosts,
   cloud agents, mobile, CLI, and the separate Antigravity IDE are not supported.
 - Native integration depends on private protocol behavior and may change with
   Antigravity updates. The initial release remains experimental.
@@ -268,7 +268,7 @@ credentials in the manager. The encrypted file is bound to your Windows user.
 | Symptom | Check |
 | --- | --- |
 | Install button is disabled | Finish active tasks, close Antigravity yourself, and select **Check**. |
-| Unsupported version/layout | This release targets App 2.39.0. Do not force a patch onto another build. |
+| Unsupported version/layout | This release targets App 2.39.0 and 2.41.1. Do not force a patch onto another build. |
 | Custom model is missing | Confirm provider/model are enabled, check integration status, then restart Antigravity. |
 | HTTP 401/403 from provider | Replace the API key, check required headers, and verify model access. |
 | HTTP 404 from provider | Check the exact model ID and base URL prefix. |

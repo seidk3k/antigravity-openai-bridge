@@ -44,7 +44,7 @@ app.whenReady().then(async () => {
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.on('will-attach-webview', event => event.preventDefault());
   handle('bridge:initial', () => ({ profiles: store.list(), secureStorage: store.secureAvailable(),
-    installDir: patcher.discoverInstall(), version: app.getVersion(), supportedVersion: patcher.SUPPORTED_VERSION }));
+    installDir: patcher.discoverInstall(), version: app.getVersion(), supportedVersion: patcher.SUPPORTED_VERSIONS.join(' and ') }));
   handle('bridge:save', input => store.save(input));
   handle('bridge:delete', id => store.remove(id));
   handle('bridge:enable-context', () => setContextUsageIndicator(true));

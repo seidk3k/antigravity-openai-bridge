@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.7 — 2026-12-16
+
+- Support Antigravity App 2.41.1 alongside 2.39.0. Antigravity 2.41.1 keeps the same language-server module anchors and endpoint defaults; its local host transport moved from HTTPS to HTTP, which does not change the bridge runtime patch.
+- Upgrade directly from the 0.1.6 runtime.
+
 ## 0.1.6 — 2026-12-16
 
 - Report an unreachable Google account or model-catalog service clearly when both the configured proxy and the direct fallback fail, instead of blaming the custom provider settings. Sign-in and catalog requests still fall back directly when only the proxy gateway fails; generation requests are still never replayed.

@@ -12,7 +12,7 @@ app.whenReady().then(async () => {
     webPreferences: { preload: path.resolve('src/desktop/preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false } });
   const profile = { id: 'demo', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', keyHint: '...demo', apiMode: 'chat', enabled: true,
     timeoutMs: 180000, models: [{ id: 'demo-model', slot: 400, model: 'your-model-id', label: 'My OpenAI model', contextWindow: 128000, maxOutputTokens: 8192, enabled: true }] };
-  const initial = { profiles: [], secureStorage: true, installDir: 'C:\\Programs\\Antigravity', version: '0.1.0', supportedVersion: '2.39.0' };
+  const initial = { profiles: [], secureStorage: true, installDir: 'C:\\Programs\\Antigravity', version: '0.1.0', supportedVersion: '2.39.0 and 2.41.1' };
   ipcMain.handle('bridge:initial', () => ({ ok: true, value: initial }));
   ipcMain.handle('bridge:save', (_event, input) => {
     assert.equal(input.name, 'Example provider');

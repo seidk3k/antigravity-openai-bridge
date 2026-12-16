@@ -9,8 +9,8 @@ const { execFileSync } = require('node:child_process');
 const { parseArchive, readEntry, rewriteArchive } = require('./asar.cjs');
 const { CONFIG_DIR, atomicWrite } = require('./config.cjs');
 
-const SUPPORTED_VERSION = '2.39.0';
-const RUNTIME_VERSION = '0.1.6';
+const SUPPORTED_VERSIONS = ['2.39.0', '2.41.1'];
+const RUNTIME_VERSION = '0.1.7';
 const MARKER = `/* antigravity-openai-bridge:${RUNTIME_VERSION} */`;
 const runtimeVersion = source => /\/\* antigravity-openai-bridge:(\d+\.\d+\.\d+) \*\//.exec(source)?.[1] ?? null;
 const START_ANCHOR = 'async function startLanguageServer(port, csrf, options = {}) {';
@@ -37,8 +37,8 @@ function inspect(installDir) {
   const defaults = readEntry(archive, 'dist/lsDefaults.js').toString('utf8');
   const bridgeVersion = runtimeVersion(ls);
   const installed = Boolean(bridgeVersion);
-  const canUpgrade = ['0.1.0', '0.1.3', '0.1.4', '0.1.5'].includes(bridgeVersion);
-  const supported = manifest.name === 'antigravity' && manifest.version === SUPPORTED_VERSION &&
+  const canUpgrade = ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6'].includes(bridgeVersion);
+  const supported = manifest.name === 'antigravity' && SUPPORTED_VERSIONS.includes(manifest.version) &&
     ls.split(START_ANCHOR).length === 2 && ls.split(ENV_ANCHOR).length === 2 &&
     defaults.includes("exports.LS_CLOUD_CODE_ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com'") &&
     defaults.includes("exports.LS_API_SERVER_URL = 'https://generativelanguage.googleapis.com'");
@@ -61,7 +61,7 @@ function matchingBackup(info) {
       const manifest = JSON.parse(readEntry(original, 'package.json').toString('utf8'));
       const ls = readEntry(original, 'dist/languageServer.js').toString('utf8');
       const defaults = readEntry(original, 'dist/lsDefaults.js').toString('utf8');
-      const supported = manifest.name === 'antigravity' && manifest.version === SUPPORTED_VERSION &&
+      const supported = manifest.name === 'antigravity' && SUPPORTED_VERSIONS.includes(manifest.version) &&
         !runtimeVersion(ls) && ls.split(START_ANCHOR).length === 2 &&
         ls.split(ENV_ANCHOR).length === 2 &&
         defaults.includes("exports.LS_CLOUD_CODE_ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com'") &&
@@ -91,7 +91,7 @@ function prepare(installDir, { stageRoot = path.join(CONFIG_DIR, 'staging') } = 
     sourcePath = original.backup;
     upgradeFrom = info.bridgeVersion;
   }
-  if (!info.supported) throw new Error(`This release supports Antigravity App ${SUPPORTED_VERSION} with its original module layout. Detected ${info.version}.`);
+  if (!info.supported) throw new Error(`This release supports Antigravity App ${SUPPORTED_VERSIONS.join(' and ')} with its original module layout. Detected ${info.version}.`);
   const directory = path.join(stageRoot, `${info.version}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`);
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const archive = parseArchive(sourcePath);
@@ -165,4 +165,4 @@ function restore(installDir, { runningCheck = isAntigravityRunning } = {}) {
   throw new Error('No matching backup was found. No files were changed.');
 }
 
-module.exports = { SUPPORTED_VERSION, RUNTIME_VERSION, MARKER, discoverInstall, inspect, prepare, apply, restore, isAntigravityRunning, sha256 };
+module.exports = { SUPPORTED_VERSIONS, RUNTIME_VERSION, MARKER, discoverInstall, inspect, prepare, apply, restore, isAntigravityRunning, sha256 };
