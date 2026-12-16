@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const { once } = require('node:events');
-const { startRouter } = require('../src/core/router.cjs');
+const { startRouter, googleRequest } = require('../src/core/router.cjs');
 
 async function server(t, handler) {
   const app = http.createServer(handler);
@@ -167,6 +167,79 @@ test('provider redirects are not followed and cancellation aborts upstream work'
   abort.abort();
   assert.equal(received, true);
   await closePromise;
+});
+
+test('Google metadata falls back directly when the proxy gateway fails, without replaying generation', async t => {
+  let directCalls = 0;
+  const directServer = http.createServer(async (req, res) => {
+    directCalls++;
+    await read(req);
+    send(res, { direct: true });
+  });
+  directServer.listen(0, '0.0.0.0');
+  await once(directServer, 'listening');
+  t.after(() => new Promise(resolve => { directServer.close(resolve); directServer.closeAllConnections(); }));
+  // 127.0.0.2 bypasses the transport's 127.0.0.1 NO_PROXY entry so the proxy is exercised.
+  const direct = `http://127.0.0.2:${directServer.address().port}`;
+  let proxyCalls = 0;
+  const proxy = await server(t, (req, res) => {
+    proxyCalls++;
+    req.resume();
+    send(res, { error: 'proxy gateway failed' }, 502);
+  });
+  const options = { method: 'POST', body: Buffer.from('{}'), headers: { 'content-type': 'application/json' } };
+  const metadata = await googleRequest(`${direct}/v1internal:loadCodeAssist`, options, proxy, true);
+  assert.equal(metadata.statusCode, 200);
+  const chunks = [];
+  for await (const chunk of metadata) chunks.push(chunk);
+  assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString()), { direct: true });
+  assert.equal(proxyCalls, 1);
+  assert.equal(directCalls, 1);
+
+  const generation = await googleRequest(`${direct}/v1internal:generateContent`, options, proxy, false);
+  assert.equal(generation.statusCode, 502);
+  generation.resume();
+  await once(generation, 'end');
+  assert.equal(proxyCalls, 2);
+  assert.equal(directCalls, 1);
+});
+
+test('Google metadata reports a routing failure when both proxy and direct fail', async t => {
+  const directServer = http.createServer((req, res) => { req.resume(); send(res, { error: 'down' }, 503); });
+  directServer.listen(0, '0.0.0.0');
+  await once(directServer, 'listening');
+  t.after(() => new Promise(resolve => { directServer.close(resolve); directServer.closeAllConnections(); }));
+  const direct = `http://127.0.0.2:${directServer.address().port}`;
+  const proxy = await server(t, (req, res) => { req.resume(); send(res, { error: 'proxy down' }, 502); });
+  await assert.rejects(
+    googleRequest(`${direct}/v1internal:loadCodeAssist`, { method: 'POST', body: Buffer.from('{}') }, proxy, true),
+    error => error.code === 'EGOOGLEROUTE' && /proxy HTTP 502; direct HTTP 503/.test(error.message),
+  );
+});
+
+test('Google account metadata failures are explained separately from provider failures', async t => {
+  const dead = http.createServer((_req, res) => res.end());
+  dead.listen(0, '127.0.0.1');
+  await once(dead, 'listening');
+  const deadOrigin = `http://127.0.0.1:${dead.address().port}`;
+  await new Promise(resolve => { dead.close(resolve); });
+  const diagnostics = [];
+  const model = { id: 'x', slot: 400, model: 'm', baseUrl: `${deadOrigin}/v1`, apiMode: 'chat', maxOutputTokens: 8192 };
+  const router = await startRouter({ loadModels: () => [model], cloudOrigin: deadOrigin, genaiOrigin: deadOrigin,
+    onDiagnostic: message => diagnostics.push(message) });
+  t.after(router.close);
+
+  const metadata = await fetch(`${router.cloudUrl}/v1internal:loadCodeAssist`, { method: 'POST', body: '{}' });
+  assert.equal(metadata.status, 502);
+  const metadataBody = await metadata.json();
+  assert.match(metadataBody.error.message, /Google account service is unreachable/);
+  assert.doesNotMatch(metadataBody.error.message, /provider settings/);
+  assert.ok(diagnostics.some(message => message.includes('Google account request failed')));
+
+  const provider = await fetch(`${router.cloudUrl}/v1internal:generateContent`, { method: 'POST', body: JSON.stringify(nativeBody('bridge-x')) });
+  assert.equal(provider.status, 502);
+  const providerBody = await provider.json();
+  assert.match(providerBody.error.message, /Bridge request failed\. Check the provider settings/);
 });
 
 test('a stalled event stream still times out and closes the provider connection', async t => {

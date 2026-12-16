@@ -102,19 +102,32 @@ function googleHost(hostname) {
 
 async function googleRequest(target, options, proxy, fallbackDirect) {
   if (!proxy) return request(target, options);
+  if (!fallbackDirect) return request(target, { ...options, proxy });
+  let proxyFailure = '';
   try {
     const upstream = await request(target, { ...options, proxy });
     // A proxy that answered with its own gateway error must not hide a direct
     // Google route. Generation requests are never replayed.
-    if (fallbackDirect && upstream.statusCode >= 500) {
-      upstream.destroy();
-      return request(target, options);
-    }
-    return upstream;
+    if (upstream.statusCode < 500) return upstream;
+    proxyFailure = `proxy HTTP ${upstream.statusCode}`;
+    upstream.destroy();
   } catch (error) {
-    if (!fallbackDirect || error.name === 'AbortError') throw error;
-    return request(target, options);
+    if (error.name === 'AbortError' || options.signal?.aborted) throw error;
+    proxyFailure = `proxy ${error.code || error.message}`;
   }
+  let directFailure = '';
+  try {
+    const upstream = await request(target, options);
+    if (upstream.statusCode < 500) return upstream;
+    directFailure = `direct HTTP ${upstream.statusCode}`;
+    upstream.destroy();
+  } catch (error) {
+    if (error.name === 'AbortError' || options.signal?.aborted) throw error;
+    directFailure = `direct ${error.code || error.message}`;
+  }
+  const error = new Error(`Google metadata request failed (${proxyFailure}; ${directFailure}).`);
+  error.code = 'EGOOGLEROUTE';
+  throw error;
 }
 
 async function startRouter({ loadModels, cloudOrigin = GOOGLE_CLOUD, genaiOrigin = GOOGLE_GENAI, onDiagnostic = () => {} }) {
@@ -128,6 +141,7 @@ async function startRouter({ loadModels, cloudOrigin = GOOGLE_CLOUD, genaiOrigin
     res.on('close', () => { if (!res.writableEnded) controller.abort(); });
     const deadline = setTimeout(() => controller.abort(), 600000);
     deadline.unref?.();
+    let googleMetadata = false;
     try {
       // No browser access and no externally supplied destination URL.
       if (req.headers.origin || req.headers['sec-fetch-site'] || req.headers.host !== new URL(base).host ||
@@ -169,6 +183,7 @@ async function startRouter({ loadModels, cloudOrigin = GOOGLE_CLOUD, genaiOrigin
       headers['content-length'] = String(raw.length);
       headers['accept-encoding'] = 'identity';
       const metadata = lane === 'cloud' && !generation;
+      googleMetadata = !generation;
       const proxy = googleHost(target.hostname) ? googleProxy : '';
       const upstream = await googleRequest(target, { method: req.method, body: raw, headers, signal: controller.signal,
         timeoutMs: 180000 }, proxy, metadata);
@@ -204,8 +219,17 @@ async function startRouter({ loadModels, cloudOrigin = GOOGLE_CLOUD, genaiOrigin
         await new Promise(resolve => { upstream.once('end', resolve); upstream.once('close', resolve); });
       }
     } catch (error) {
-      onDiagnostic(error.name === 'AbortError' ? 'Request was canceled or timed out.' : 'Bridge request failed. Check the provider settings and protocol.');
-      json(res, error.name === 'AbortError' ? 504 : 502, { error: { message: error.name === 'AbortError' ? 'Request canceled or timed out.' : 'Bridge request failed. Check the provider settings, model support, and protocol.' } });
+      const canceled = error.name === 'AbortError';
+      if (googleMetadata) {
+        const code = error.code && error.code !== 'EGOOGLEROUTE' && /^[A-Z0-9_]+$/.test(error.code) ? ` (${error.code})` : '';
+        onDiagnostic(canceled ? 'Google account request was canceled or timed out.'
+          : `Google account request failed${code}. Check the proxy or VPN connection and retry sign-in.`);
+        json(res, canceled ? 504 : 502, { error: { message: canceled ? 'Google account request canceled or timed out.'
+          : 'Google account service is unreachable. Check the proxy or VPN connection, then retry sign-in.' } });
+      } else {
+        onDiagnostic(canceled ? 'Request was canceled or timed out.' : 'Bridge request failed. Check the provider settings and protocol.');
+        json(res, canceled ? 504 : 502, { error: { message: canceled ? 'Request canceled or timed out.' : 'Bridge request failed. Check the provider settings, model support, and protocol.' } });
+      }
     } finally { clearTimeout(deadline); }
   });
   server.requestTimeout = 600000;
@@ -223,4 +247,4 @@ async function startRouter({ loadModels, cloudOrigin = GOOGLE_CLOUD, genaiOrigin
   };
 }
 
-module.exports = { startRouter, providerRequest, providerHeaders, GOOGLE_CLOUD, GOOGLE_GENAI };
+module.exports = { startRouter, providerRequest, providerHeaders, googleRequest, GOOGLE_CLOUD, GOOGLE_GENAI };

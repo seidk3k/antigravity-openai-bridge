@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const archiveFs = require('./archive-fs.cjs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
@@ -9,17 +10,22 @@ const { parseArchive, readEntry, rewriteArchive } = require('./asar.cjs');
 const { CONFIG_DIR, atomicWrite } = require('./config.cjs');
 
 const SUPPORTED_VERSION = '2.39.0';
-const RUNTIME_VERSION = '0.1.5';
+const RUNTIME_VERSION = '0.1.6';
 const MARKER = `/* antigravity-openai-bridge:${RUNTIME_VERSION} */`;
 const runtimeVersion = source => /\/\* antigravity-openai-bridge:(\d+\.\d+\.\d+) \*\//.exec(source)?.[1] ?? null;
 const START_ANCHOR = 'async function startLanguageServer(port, csrf, options = {}) {';
 const ENV_ANCHOR = 'const env = { ...process.env, ...loginShellEnv };';
-const sha256 = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+const sha256 = file => crypto.createHash('sha256').update(archiveFs.readFileSync(file)).digest('hex');
+const samePath = (left, right) => {
+  const a = path.resolve(left);
+  const b = path.resolve(right);
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+};
 
 function discoverInstall() {
   const root = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
   const candidates = [path.join(root, 'Programs', 'Antigravity'), path.join(root, 'Programs', 'antigravity')];
-  return candidates.find(p => fs.existsSync(path.join(p, 'resources', 'app.asar'))) || '';
+  return candidates.find(p => archiveFs.existsSync(path.join(p, 'resources', 'app.asar'))) || '';
 }
 
 function inspect(installDir) {
@@ -31,7 +37,7 @@ function inspect(installDir) {
   const defaults = readEntry(archive, 'dist/lsDefaults.js').toString('utf8');
   const bridgeVersion = runtimeVersion(ls);
   const installed = Boolean(bridgeVersion);
-  const canUpgrade = ['0.1.0', '0.1.3', '0.1.4'].includes(bridgeVersion);
+  const canUpgrade = ['0.1.0', '0.1.3', '0.1.4', '0.1.5'].includes(bridgeVersion);
   const supported = manifest.name === 'antigravity' && manifest.version === SUPPORTED_VERSION &&
     ls.split(START_ANCHOR).length === 2 && ls.split(ENV_ANCHOR).length === 2 &&
     defaults.includes("exports.LS_CLOUD_CODE_ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com'") &&
@@ -42,13 +48,13 @@ function inspect(installDir) {
 function matchingBackup(info) {
   if (!info.canUpgrade) return null;
   const resources = path.join(info.root, 'resources');
-  for (const name of fs.readdirSync(resources).filter(item => /^openai-bridge-backup-[a-f0-9]{16}$/.test(item))) {
+  for (const name of archiveFs.readdirSync(resources).filter(item => /^openai-bridge-backup-[a-f0-9]{16}$/.test(item))) {
     const backupDir = path.join(resources, name);
     const backup = path.join(backupDir, 'app.asar');
     try {
-      const receipt = JSON.parse(fs.readFileSync(path.join(backupDir, 'receipt.json'), 'utf8'));
+      const receipt = JSON.parse(archiveFs.readFileSync(path.join(backupDir, 'receipt.json'), 'utf8'));
       const sourceSha256 = sha256(backup);
-      if (path.resolve(receipt.installDir) !== info.root || receipt.version !== info.version ||
+      if (!samePath(receipt.installDir, info.root) || receipt.version !== info.version ||
           receipt.installedSha256 !== info.sha256 || receipt.sourceSha256 !== sourceSha256 ||
           name !== `openai-bridge-backup-${sourceSha256.slice(0, 16)}`) continue;
       const original = parseArchive(backup);
@@ -119,20 +125,20 @@ function apply(directory, { runningCheck = isAntigravityRunning } = {}) {
   const staged = path.join(directory, 'app.asar');
   if (!info.supported || info.installed || info.sha256 !== plan.sourceSha256 || sha256(staged) !== plan.stagedSha256) throw new Error('Antigravity or the prepared archive changed. Prepare again.');
   const backupDir = path.join(plan.installDir, 'resources', `openai-bridge-backup-${info.sha256.slice(0, 16)}`);
-  fs.mkdirSync(backupDir, { recursive: true });
+  archiveFs.mkdirSync(backupDir, { recursive: true });
   const backup = path.join(backupDir, 'app.asar');
-  if (!fs.existsSync(backup)) fs.copyFileSync(info.archivePath, backup, fs.constants.COPYFILE_EXCL);
+  if (!archiveFs.existsSync(backup)) archiveFs.copyFileSync(info.archivePath, backup, archiveFs.constants.COPYFILE_EXCL);
   if (sha256(backup) !== info.sha256) throw new Error('The backup did not pass checksum verification.');
   const receipt = { ...plan, backupDir, installedSha256: plan.stagedSha256 };
   // Write the recovery receipt before replacing anything; a crash can be recovered.
   atomicWrite(path.join(backupDir, 'receipt.json'), JSON.stringify(receipt, null, 2));
   const temp = `${info.archivePath}.openai-bridge-${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
-    fs.copyFileSync(staged, temp, fs.constants.COPYFILE_EXCL);
+    archiveFs.copyFileSync(staged, temp, archiveFs.constants.COPYFILE_EXCL);
     if (runningCheck()) throw new Error('Antigravity started during installation. No files were replaced.');
     if (sha256(info.archivePath) !== plan.sourceSha256) throw new Error('Antigravity changed during installation. Prepare again.');
-    fs.renameSync(temp, info.archivePath);
-  } finally { if (fs.existsSync(temp)) fs.unlinkSync(temp); }
+    archiveFs.renameSync(temp, info.archivePath);
+  } finally { if (archiveFs.existsSync(temp)) archiveFs.unlinkSync(temp); }
   return receipt;
 }
 
@@ -141,19 +147,19 @@ function restore(installDir, { runningCheck = isAntigravityRunning } = {}) {
   const info = inspect(installDir);
   if (!info.installed) throw new Error('This installation does not contain the bridge.');
   const resources = path.join(installDir, 'resources');
-  for (const dir of fs.readdirSync(resources).filter(n => /^openai-bridge-backup-[a-f0-9]{16}$/.test(n))) {
+  for (const dir of archiveFs.readdirSync(resources).filter(n => /^openai-bridge-backup-[a-f0-9]{16}$/.test(n))) {
     const receiptPath = path.join(resources, dir, 'receipt.json');
-    if (!fs.existsSync(receiptPath)) continue;
-    const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+    if (!archiveFs.existsSync(receiptPath)) continue;
+    const receipt = JSON.parse(archiveFs.readFileSync(receiptPath, 'utf8'));
     if (receipt.installedSha256 !== info.sha256) continue;
     const backup = path.join(resources, dir, 'app.asar');
     if (sha256(backup) !== receipt.sourceSha256) throw new Error('Original backup checksum does not match.');
     const temp = `${info.archivePath}.restore-${crypto.randomBytes(4).toString('hex')}.tmp`;
     try {
-      fs.copyFileSync(backup, temp, fs.constants.COPYFILE_EXCL);
+      archiveFs.copyFileSync(backup, temp, archiveFs.constants.COPYFILE_EXCL);
       if (runningCheck() || sha256(info.archivePath) !== receipt.installedSha256) throw new Error('Antigravity started or changed during restore.');
-      fs.renameSync(temp, info.archivePath);
-    } finally { if (fs.existsSync(temp)) fs.unlinkSync(temp); }
+      archiveFs.renameSync(temp, info.archivePath);
+    } finally { if (archiveFs.existsSync(temp)) archiveFs.unlinkSync(temp); }
     return { restored: true, version: receipt.version };
   }
   throw new Error('No matching backup was found. No files were changed.');

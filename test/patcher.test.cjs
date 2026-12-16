@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const { execFileSync } = require('node:child_process');
 const { parseArchive, readEntry } = require('../src/core/asar.cjs');
 const { prepare, apply, restore, inspect, sha256, RUNTIME_VERSION } = require('../src/core/patcher.cjs');
 
@@ -48,6 +49,56 @@ test('ASAR rewrite is readable by Electron tooling and preserves unpacked files'
   assert.equal(sha256(f.archive), original);
 });
 
+test('archive operations bypass Electron asar-aware fs interception', async t => {
+  const f = await fixture(t);
+  const original = sha256(f.archive);
+  const script = path.join(f.root, 'electron-fs-probe.cjs');
+  fs.writeFileSync(script, `'use strict';
+const Module = require('node:module');
+const rawFs = require('node:fs');
+const path = require('node:path');
+const guard = new Proxy(rawFs, {
+  get(target, prop) {
+    const value = Reflect.get(target, prop);
+    if (typeof value !== 'function') return value;
+    return (...args) => {
+      for (const arg of args) {
+        if (typeof arg === 'string' && /\\.asar$/i.test(arg)) throw new Error('ENOENT, not found in ' + arg);
+      }
+      return value.apply(target, args);
+    };
+  },
+});
+const originalLoad = Module._load;
+Module._load = function (request, parent, isMain) {
+  if (request === 'original-fs') return rawFs;
+  if (request === 'fs' || request === 'node:fs') return guard;
+  return originalLoad.call(this, request, parent, isMain);
+};
+const archive = ${JSON.stringify(f.archive)};
+let intercepted = false;
+try { guard.readFileSync(archive); } catch (error) { intercepted = /ENOENT, not found in/.test(error.message); }
+const patcher = require(${JSON.stringify(require.resolve('../src/core/patcher.cjs'))});
+const install = ${JSON.stringify(f.install)};
+const info = patcher.inspect(install);
+const plan = patcher.prepare(install, { stageRoot: ${JSON.stringify(path.join(f.root, 'stage'))} });
+const receipt = patcher.apply(plan.directory, { runningCheck: () => false });
+const installed = patcher.inspect(install);
+patcher.restore(install, { runningCheck: () => false });
+const restored = patcher.inspect(install);
+process.stdout.write(JSON.stringify({ intercepted, version: info.version, installedVersion: installed.bridgeVersion,
+  restoredVersion: restored.bridgeVersion, restoredSha: restored.sha256, backup: path.join(receipt.backupDir, 'app.asar') }));
+`);
+  const output = JSON.parse(execFileSync(process.execPath, [script], { encoding: 'utf8', timeout: 30000 }));
+  assert.equal(output.intercepted, true);
+  assert.equal(output.version, '2.39.0');
+  assert.equal(output.installedVersion, RUNTIME_VERSION);
+  assert.equal(output.restoredVersion, null);
+  assert.equal(output.restoredSha, original);
+  assert.equal(sha256(output.backup), original);
+  assert.equal(sha256(f.archive), original);
+});
+
 test('changed source, changed stage, and unsupported versions cannot be overwritten', async t => {
   const f = await fixture(t);
   const plan = prepare(f.install, { stageRoot: path.join(f.root, 'stage') });
@@ -68,7 +119,7 @@ test('restore refuses to overwrite external application modifications', async t 
   assert.equal(sha256(f.archive), changed);
 });
 
-for (const legacy of ['0.1.0', '0.1.3', '0.1.4']) test(`a ${legacy} installation prepares its update from a checksum-verified original backup`, async t => {
+for (const legacy of ['0.1.0', '0.1.3', '0.1.4', '0.1.5']) test(`a ${legacy} installation prepares its update from a checksum-verified original backup`, async t => {
   const f = await fixture(t);
   const originalSha = sha256(f.archive);
   const legacyDirectory = path.join(f.install, 'resources', `openai-bridge-backup-${originalSha.slice(0, 16)}`);
@@ -84,8 +135,13 @@ for (const legacy of ['0.1.0', '0.1.3', '0.1.4']) test(`a ${legacy} installation
   rewriteArchive(f.archive, legacyArchive, { 'dist/languageServer.js': legacyLs });
   fs.copyFileSync(legacyArchive, f.archive);
   const legacySha = sha256(f.archive);
-  fs.writeFileSync(path.join(legacyDirectory, 'receipt.json'), JSON.stringify({ schemaVersion: 1, bridgeVersion: legacy,
+  const receiptPath = path.join(legacyDirectory, 'receipt.json');
+  fs.writeFileSync(receiptPath, JSON.stringify({ schemaVersion: 1, bridgeVersion: legacy,
     version: '2.39.0', installDir: f.install, sourceSha256: originalSha, installedSha256: legacySha }));
+  if (legacy === '0.1.5' && process.platform === 'win32') {
+    fs.writeFileSync(receiptPath, JSON.stringify({ schemaVersion: 1, bridgeVersion: legacy,
+      version: '2.39.0', installDir: f.install.toUpperCase(), sourceSha256: originalSha, installedSha256: legacySha }));
+  }
   assert.equal(inspect(f.install).bridgeVersion, legacy);
   const plan = prepare(f.install, { stageRoot: path.join(f.root, 'stage') });
   assert.equal(plan.upgradeFrom, legacy);

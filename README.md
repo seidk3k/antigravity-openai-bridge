@@ -361,7 +361,9 @@ status file counts transformed requests under `guarded` and reports a sanitized
 
 Google account and model-catalog requests use the system proxy when one is
 configured, matching Antigravity's own network path. If a proxy is unavailable,
-metadata requests fall back to a direct Google connection. Provider requests
+metadata requests fall back to a direct Google connection. If both routes fail,
+the bridge reports an unreachable Google account service so the proxy or VPN
+connection can be checked; provider settings are not blamed. Provider requests
 are never sent through the Google proxy. Set `AG_BRIDGE_NO_GOOGLE_PROXY=1` to
 disable this routing for troubleshooting.
 

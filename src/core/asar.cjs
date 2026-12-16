@@ -1,6 +1,6 @@
 'use strict';
 
-const fs = require('node:fs');
+const fs = require('./archive-fs.cjs');
 const crypto = require('node:crypto');
 
 // ASAR uses two Chromium pickle buffers: a header-size pickle and a JSON pickle.

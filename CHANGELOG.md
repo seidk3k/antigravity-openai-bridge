@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.6 — 2026-12-16
+
+- Report an unreachable Google account or model-catalog service clearly when both the configured proxy and the direct fallback fail, instead of blaming the custom provider settings. Sign-in and catalog requests still fall back directly when only the proxy gateway fails; generation requests are still never replayed.
+- Log a separate sanitized diagnostic for Google account metadata failures.
+- Fix the desktop manager failing with `ENOENT, not found in ...\resources\app.asar` when inspecting, preparing, backing up, installing, or restoring Antigravity's archive from inside Electron. Archive file operations now bypass Electron's ASAR-aware `fs` wrapper.
+- Match original backups case-insensitively on Windows so installations under lowercase `Programs\antigravity` paths can prepare updates from an existing bridge.
+- Upgrade directly from the 0.1.5 runtime.
+
 ## 0.1.5 — 2026-12-14
 
 - Send a stable per-conversation `prompt_cache_key` on Responses requests, derived from the oldest ordinary user request, then the first tool call, then the summary opening. The key survives new turns, tool results, and Antigravity's own context summaries.
