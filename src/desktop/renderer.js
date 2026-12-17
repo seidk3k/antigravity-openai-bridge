@@ -12,6 +12,7 @@
     version: '', supportedVersion: '', selected: new Map(), discovery: [],
     prepared: false, preparedDir: '', plan: null, inspection: null,
     report: null, relays: null, compatibility: null, login: null, smart: null, notice: null, formError: null,
+    integrationAutoUpdate: false, watchdogEvent: null,
   };
   const t = (key, values) => I.t(state.language, key, values);
   const available = name => typeof window.bridge?.[name] === 'function';
@@ -235,6 +236,7 @@
     for (const row of $$('.model-form')) renderModelNote(row);
     renderNotice(); renderFormError(); renderProfiles(); renderDiagnosticSelectors(); renderReport();
     renderInspection(); renderPlan(); renderRelays(); renderCompatibility(); renderLogin(); renderSmartPreview();
+    renderWatchdog(); renderBackupChain();
     refreshControls(); lockControls();
   }
   function changeLanguage(value) {
@@ -579,11 +581,16 @@
     }
     table.append(body); wrap.append(table); panel.append(wrap);
   }
+  function stateLabel(value) {
+    return t({ current: 'stateCurrent', upgradable: 'stateUpgradable', replaced: 'stateReplaced', notInstalled: 'stateNotInstalled',
+      unsupported: 'stateUnsupported', unreadable: 'stateUnreadable' }[value] || 'stateUnsupported');
+  }
   function renderInspection() {
     const info = state.inspection;
     if (!info) { $('#install-status').textContent = t('inspectFirst'); return; }
     $('#install-status').textContent = `Antigravity ${info.version || '—'} · ${t(info.supported ? 'supported' : 'unsupported')}\n` +
       `${t(info.installed ? 'bridgeInstalled' : 'bridgeNotInstalled', { version: info.bridgeVersion || '—' })}\n` +
+      `${t('statusLabel')}: ${stateLabel(info.state)}\n` +
       `${t(info.running === false ? 'appClosed' : 'appRunning')}${info.canUpgrade ? `\n${t('upgradeAvailable')}` : ''}`;
   }
   function renderPlan() {
@@ -591,6 +598,56 @@
     if (!state.plan) return;
     const plan = state.plan;
     panel.textContent = `${t('preparedVersion', { version: plan.version })}\n${plan.directory || ''}\n\n${t('preparedEntries')}\n${(plan.files || []).join('\n')}\n\n${t('sourceHash')} ${plan.sourceSha256 || '—'}\n${t('stagedHash')} ${plan.stagedSha256 || '—'}`;
+  }
+  function renderWatchdog() {
+    const toggle = $('#integration-auto-update');
+    const status = $('#watchdog-status');
+    if (!toggle || !status) return;
+    toggle.checked = state.integrationAutoUpdate === true;
+    toggle.disabled = !available('setIntegrationAutoUpdate') || state.busy;
+    const event = state.watchdogEvent;
+    if (event && typeof event === 'object' && typeof event.type === 'string') {
+      const messages = {
+        reapplied: ['autoUpdateReapplied', { version: event.version || '—' }],
+        'update-detected': ['autoUpdateWaiting', {}],
+        current: ['autoUpdateCurrent', {}],
+        warning: ['autoUpdateUnsupported', {}],
+        error: ['autoUpdateFailed', {}],
+      };
+      const entry = messages[event.type];
+      if (entry) {
+        const detail = event.type === 'error' && event.message ? ` ${safeMessage(event.message)}` : '';
+        status.textContent = `${t(entry[0], entry[1])}${detail}`;
+        return;
+      }
+    }
+    status.textContent = t(state.integrationAutoUpdate ? 'autoUpdateOn' : 'autoUpdateOff');
+  }
+  function renderBackupChain() {
+    const panel = $('#backup-chain');
+    if (!panel) return;
+    panel.replaceChildren();
+    $('#backup-chain').replaceChildren();
+    const chain = Array.isArray(state.inspection?.backupChain) ? state.inspection.backupChain : [];
+    if (!chain.length) { panel.append(element('p', 'small muted', t('backupNone'))); return; }
+    for (const entry of chain) {
+      const row = element('div', 'audit-check');
+      row.append(element('strong', entry.valid ? '' : 'warning-text', `${entry.id} · ${t(entry.valid ? 'backupValid' : 'backupInvalid')}`));
+      row.append(element('p', 'small muted', `${t('backupVersion')}: ${entry.version || '—'} · ${t('backupSourceHash')}: ${entry.sourceSha256 || '—'}`));
+      if (entry.error) row.append(element('p', 'small warning-text', safeMessage(entry.error)));
+      if (entry.valid && entry.matchesInstalled && available('restoreSelected')) {
+        const restoreButton = element('button', 'danger small', t('restoreSelected'));
+        restoreButton.type = 'button';
+        restoreButton.disabled = !available('restoreSelected') || state.inspection?.running !== false;
+        restoreButton.addEventListener('click', () => void action(async () => {
+          if (!window.confirm(t('restoreConfirm'))) return;
+          const result = await call('restoreSelected', $('#install-dir').value.trim(), entry.id);
+          if (!result.canceled) { await inspect(); notify('restored'); }
+        }));
+        row.append(restoreButton);
+      }
+      panel.append(row);
+    }
   }
   function canPrepare() { return Boolean(state.inspection?.supported && (!state.inspection.installed || state.inspection.canUpgrade)); }
   function canApply() { return state.prepared && state.preparedDir === $('#install-dir').value.trim() && canPrepare() && state.inspection?.running === false; }
@@ -692,6 +749,8 @@
     $('#prepare').disabled = !available('prepare') || !canPrepare();
     $('#apply').disabled = !available('apply') || !canApply();
     $('#restore').disabled = !available('restore') || !state.inspection?.installed || state.inspection?.running !== false;
+    $('#integration-auto-update').disabled = !available('setIntegrationAutoUpdate') || state.busy;
+    $('#prune-backups').disabled = !available('pruneBackups') || !(state.inspection?.backupChain || []).length;
     for (const row of $$('.model-form')) {
       row.querySelector('.autofill-model').disabled = !available('modelDefaults');
       row.querySelector('.apply-model-preset').disabled = !available('applyModelPreset');
@@ -832,6 +891,34 @@
     const result = await call('restore', $('#install-dir').value.trim());
     if (!result.canceled) { await inspect(); notify('restored'); }
   }));
+  $('#integration-auto-update').addEventListener('change', () => void action(async () => {
+    const value = $('#integration-auto-update').checked;
+    const result = await call('setIntegrationAutoUpdate', value);
+    state.integrationAutoUpdate = result?.autoUpdate === true;
+    state.watchdogEvent = null;
+    renderWatchdog(); notify('autoUpdateSaved');
+  }));
+  $('#prune-backups').addEventListener('click', () => void action(async () => {
+    if (!window.confirm(t('pruneBackupsConfirm'))) return;
+    const result = await call('pruneBackups', $('#install-dir').value.trim(), 2);
+    await inspect();
+    notify('backupsPruned', { count: Array.isArray(result?.removed) ? result.removed.length : 0 });
+  }));
+  if (available('onIntegrationEvent')) {
+    window.bridge.onIntegrationEvent(event => {
+      if (!event || typeof event !== 'object' || typeof event.type !== 'string') return;
+      state.watchdogEvent = event;
+      renderWatchdog();
+      const keys = { reapplied: 'autoUpdateReapplied', 'update-detected': 'autoUpdateWaiting', current: 'autoUpdateCurrent',
+        warning: 'autoUpdateUnsupported', error: 'autoUpdateFailed' };
+      if (keys[event.type]) {
+        notify(keys[event.type], { version: event.version || '—' }, event.type === 'error' || event.type === 'warning');
+      }
+      if (['reapplied', 'current', 'state-changed', 'update-detected'].includes(event.type) && !state.busy && $('#install-dir').value.trim()) {
+        void action(async () => { await inspect(); });
+      }
+    });
+  }
   $('#enable-context').addEventListener('click', () => void action(async () => {
     if (!window.confirm(t('contextConfirm'))) return;
     await call('enableContextMeter'); notify('contextEnabled');
@@ -863,8 +950,10 @@
     state.language = initial.language === 'en' ? 'en' : 'ru';
     state.version = initial.version || ''; state.supportedVersion = initial.supportedVersion || '';
     state.secureStorage = initial.secureStorage !== false;
+    state.integrationAutoUpdate = initial.integrationAutoUpdate === true;
     $('#install-dir').value = initial.installDir || '';
     renderLanguage();
+    renderWatchdog();
     if (!state.secureStorage) notify('encryptionUnavailable', undefined, true);
   });
 })();

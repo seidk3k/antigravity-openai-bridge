@@ -25,6 +25,15 @@ contextBridge.exposeInMainWorld('bridge', {
   prepare: directory => invoke('bridge:prepare', directory),
   apply: () => invoke('bridge:apply'),
   restore: directory => invoke('bridge:restore', directory),
+  restoreSelected: (directory, backupId) => invoke('bridge:restore', directory, backupId),
+  pruneBackups: (directory, keep) => invoke('bridge:prune-backups', directory, keep),
+  getIntegrationSettings: () => invoke('bridge:integration-settings'),
+  setIntegrationAutoUpdate: value => invoke('bridge:set-integration-auto-update', value),
+  onIntegrationEvent: callback => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('bridge:integration-event', listener);
+    return () => ipcRenderer.removeListener('bridge:integration-event', listener);
+  },
   listModels: id => invoke('bridge:list-models', id),
   testModel: (profileId, modelId, kind = 'text') => invoke('bridge:test-model', profileId, modelId, kind),
   relayStatus: () => invoke('bridge:relay-status'),

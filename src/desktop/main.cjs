@@ -6,6 +6,7 @@ const path = require('node:path');
 const { ConfigStore, CONFIG_DIR, atomicWrite, endpoint } = require('../core/config.cjs');
 const { createCredentialStorage } = require('../core/credentials.cjs');
 const patcher = require('../core/patcher.cjs');
+const { IntegrationWatchdog } = require('../core/integration-watchdog.cjs');
 const { request, readLimited } = require('../core/transport.cjs');
 const { providerHeaders, providerRequest } = require('../core/router.cjs');
 const { RelayManager } = require('../core/relay-manager.cjs');
@@ -27,9 +28,13 @@ let presets;
 let localProxyBridge;
 let dnsRouter;
 let currentPlan;
+let watchdog;
 let language = 'ru';
+let integrationAutoUpdate = false;
 const locale = (ru, en) => language === 'ru' ? ru : en;
 const preferencesPath = path.join(CONFIG_DIR, 'manager-preferences.json');
+const antigravityRunning = () => { try { return patcher.isAntigravityRunning(); } catch { return false; } };
+const savePreferences = () => atomicWrite(preferencesPath, JSON.stringify({ language, integrationAutoUpdate }, null, 2));
 
 if (!app.requestSingleInstanceLock()) app.quit();
 app.on('second-instance', () => { if (window) { if (window.isMinimized()) window.restore(); window.show(); window.focus(); } });
@@ -65,6 +70,7 @@ function loadLanguage() {
   try {
     const value = JSON.parse(fs.readFileSync(preferencesPath, 'utf8'));
     if (['ru', 'en'].includes(value.language)) language = value.language;
+    integrationAutoUpdate = value.integrationAutoUpdate === true;
   } catch { /* Default Russian; preferences are not provider configuration. */ }
 }
 
@@ -87,13 +93,21 @@ app.whenReady().then(async () => {
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.on('will-attach-webview', event => event.preventDefault());
   window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  watchdog = new IntegrationWatchdog({
+    installDir: patcher.discoverInstall(),
+    autoUpdate: integrationAutoUpdate,
+    onEvent: event => {
+      if (window && !window.isDestroyed()) window.webContents.send('bridge:integration-event', event);
+    },
+  });
   handle('bridge:initial', () => ({ profiles: store.list(), secureStorage: store.secureAvailable(),
     installDir: patcher.discoverInstall(), version: app.getVersion(), supportedVersion: patcher.SUPPORTED_VERSIONS.join(' / '),
-    providerPresets: providerPresets(), customPresets: presets.list(), language, runtimeVersion: patcher.RUNTIME_VERSION }));
+    providerPresets: providerPresets(), customPresets: presets.list(), language, runtimeVersion: patcher.RUNTIME_VERSION,
+    integrationAutoUpdate, watchdog: watchdog.status() }));
   handle('bridge:set-language', value => {
     if (!['ru', 'en'].includes(value)) throw new Error('Unsupported language.');
     language = value;
-    atomicWrite(preferencesPath, JSON.stringify({ language }, null, 2));
+    savePreferences();
     return language;
   });
   handle('bridge:save', async input => {
@@ -143,22 +157,53 @@ app.whenReady().then(async () => {
     const result = await dialog.showOpenDialog(window, { title: locale('Папка установки Antigravity', 'Select the Antigravity installation folder'), properties: ['openDirectory'] });
     return result.canceled ? null : result.filePaths[0];
   });
-  handle('bridge:inspect', directory => ({ ...patcher.inspect(directory), running: patcher.isAntigravityRunning() }));
-  handle('bridge:prepare', directory => { currentPlan = patcher.prepare(directory); return currentPlan; });
+  handle('bridge:inspect', directory => {
+    if (typeof directory === 'string' && directory.trim()) {
+      try { watchdog?.configure({ installDir: directory.trim() }); } catch { /* Optional watcher only. */ }
+    }
+    return { ...patcher.inspect(directory, { tolerant: true }), running: antigravityRunning() };
+  });
+  handle('bridge:prepare', directory => {
+    currentPlan = patcher.prepare(directory);
+    try { watchdog?.configure({ installDir: currentPlan.installDir }); } catch { /* Optional watcher only. */ }
+    return currentPlan;
+  });
   handle('bridge:apply', async () => {
     if (!currentPlan) throw new Error('Prepare the integration first.');
-    if (patcher.isAntigravityRunning()) throw new Error(locale('Antigravity работает. Полностью закройте его, включая трей.', 'Antigravity is running. Exit it completely, including the tray.'));
+    if (antigravityRunning()) throw new Error(locale('Antigravity работает. Полностью закройте его, включая трей.', 'Antigravity is running. Exit it completely, including the tray.'));
     if (!await confirm(locale('Установить подготовленное обновление?', 'Install the prepared integration?'),
       `Antigravity ${currentPlan.version}\n${currentPlan.installDir}\n\n` + locale('Проверяются оригинальная резервная копия и контрольные суммы. Программа не закрывает и не запускает Antigravity.',
         'The original backup and checksums are verified. This program does not close or launch Antigravity.'), locale('Установить', 'Install'))) return { canceled: true };
-    return patcher.apply(currentPlan.directory);
+    const result = patcher.apply(currentPlan.directory);
+    watchdog?.resetDetection();
+    return result;
   });
-  handle('bridge:restore', async directory => {
-    if (patcher.isAntigravityRunning()) throw new Error(locale('Полностью закройте Antigravity перед восстановлением.', 'Close Antigravity completely before restoring.'));
+  handle('bridge:restore', async (directory, backupId) => {
+    if (antigravityRunning()) throw new Error(locale('Полностью закройте Antigravity перед восстановлением.', 'Close Antigravity completely before restoring.'));
     if (!await confirm(locale('Вернуть оригинальное приложение?', 'Restore the original application?'),
       locale('Интеграция моста будет удалена. Профили и беседы сохраняются. Проверяется SHA256 резервной копии.',
         'The bridge integration will be removed. Profiles and conversations are kept. The backup SHA256 is verified.'), locale('Восстановить', 'Restore'))) return { canceled: true };
-    return patcher.restore(directory);
+    const result = patcher.restore(directory, typeof backupId === 'string' && backupId ? { backupId } : undefined);
+    watchdog?.resetDetection();
+    return result;
+  });
+  handle('bridge:prune-backups', (directory, keep) => {
+    const parsed = Number(keep);
+    return patcher.pruneBackups(directory, keep === undefined ? undefined : { keep: Number.isSafeInteger(parsed) ? parsed : 2 });
+  });
+  handle('bridge:integration-settings', () => ({ autoUpdate: integrationAutoUpdate, watchdog: watchdog?.status() || null }));
+  handle('bridge:set-integration-auto-update', value => {
+    if (typeof value !== 'boolean') throw new Error('Automatic integration update must be a boolean.');
+    integrationAutoUpdate = value;
+    savePreferences();
+    if (watchdog) {
+      watchdog.configure({ autoUpdate: value, installDir: patcher.discoverInstall() || watchdog.installDir });
+      if (value) {
+        watchdog.start();
+        setImmediate(() => { try { watchdog.pollNow(); } catch { /* Poll errors are reported to the UI. */ } });
+      } else watchdog.stop();
+    }
+    return { autoUpdate: integrationAutoUpdate, watchdog: watchdog?.status() || null };
   });
   handle('bridge:list-models', async id => {
     const profile = getProfile(id);
@@ -226,10 +271,18 @@ app.whenReady().then(async () => {
   });
   handle('bridge:open-docs', () => shell.openExternal('https://github.com/seidk3k/antigravity-openai-bridge/tree/feature/bridge-020-presets-relay#readme'));
   await window.loadFile(path.join(__dirname, 'index.html'));
+  if (integrationAutoUpdate && watchdog) {
+    watchdog.start();
+    setImmediate(() => { try { watchdog.pollNow(); } catch { /* Poll errors are reported to the UI. */ } });
+  }
 }).catch(() => {
   dialog.showErrorBox('OpenAI Bridge', 'The manager could not start. Your saved profiles and Antigravity installation were not changed.');
   app.quit();
 });
 
-app.on('before-quit', () => { if (relayManager) void relayManager.close(); if (localProxyBridge) void localProxyBridge.stop(); });
+app.on('before-quit', () => {
+  if (watchdog) watchdog.stop();
+  if (relayManager) void relayManager.close();
+  if (localProxyBridge) void localProxyBridge.stop();
+});
 app.on('window-all-closed', () => app.quit());

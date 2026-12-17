@@ -1,75 +1,330 @@
 'use strict';
 
-const fs = require('node:fs');
-const archiveFs = require('./archive-fs.cjs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
+const archiveFs = require('./archive-fs.cjs');
 const { parseArchive, readEntry, rewriteArchive } = require('./asar.cjs');
-const { CONFIG_DIR, atomicWrite } = require('./config.cjs');
+const { CONFIG_DIR } = require('./config.cjs');
 
 const SUPPORTED_VERSIONS = ['2.39.0', '2.41.1'];
+const LEGACY_VERSIONS = ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8'];
 const RUNTIME_VERSION = '0.2.0';
 const MARKER = `/* antigravity-openai-bridge:${RUNTIME_VERSION} */`;
 const runtimeVersion = source => /\/\* antigravity-openai-bridge:(\d+\.\d+\.\d+) \*\//.exec(source)?.[1] ?? null;
 const START_ANCHOR = 'async function startLanguageServer(port, csrf, options = {}) {';
 const ENV_ANCHOR = 'const env = { ...process.env, ...loginShellEnv };';
-const sha256 = file => crypto.createHash('sha256').update(archiveFs.readFileSync(file)).digest('hex');
+const BACKUP_PATTERN = /^openai-bridge-backup-([a-f0-9]{16})$/;
+const LOCK_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
+const DEFAULT_TEMP_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_BACKUP_KEEP = 3;
+
+const STATES = Object.freeze({
+  CURRENT: 'current',
+  UPGRADABLE: 'upgradable',
+  REPLACED: 'replaced',
+  NOT_INSTALLED: 'notInstalled',
+  UNSUPPORTED: 'unsupported',
+  UNREADABLE: 'unreadable',
+});
+
 const samePath = (left, right) => {
   const a = path.resolve(left);
   const b = path.resolve(right);
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 };
 
+function sleepSync(ms) {
+  if (!(ms > 0)) return;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function isLockError(error) {
+  return Boolean(error && LOCK_CODES.has(error.code));
+}
+
+function lockRetryOptions(options) {
+  const source = options && typeof options === 'object' ? options : {};
+  return {
+    attempts: Number.isSafeInteger(source.attempts) && source.attempts > 0 ? source.attempts : 6,
+    baseDelayMs: Number.isFinite(source.baseDelayMs) && source.baseDelayMs >= 0 ? source.baseDelayMs : 25,
+    maxDelayMs: Number.isFinite(source.maxDelayMs) && source.maxDelayMs >= 0 ? source.maxDelayMs : 400,
+    sleep: typeof source.sleep === 'function' ? source.sleep : sleepSync,
+    onRetry: typeof source.onRetry === 'function' ? source.onRetry : undefined,
+  };
+}
+
+function retryLock(label, fn, options) {
+  const retry = lockRetryOptions(options);
+  let attempt = 0;
+  for (;;) {
+    try {
+      return fn(attempt);
+    } catch (error) {
+      if (!isLockError(error)) throw error;
+      if (attempt + 1 >= retry.attempts) {
+        const wrapped = new Error(
+          `${label} is locked or access was denied (${error.code}). ` +
+          'Close Antigravity completely, including the tray icon, and retry. ' +
+          `Original error: ${error.message}`,
+        );
+        wrapped.code = error.code;
+        wrapped.cause = error;
+        wrapped.lockFailure = true;
+        throw wrapped;
+      }
+      const delay = Math.min(retry.maxDelayMs, retry.baseDelayMs * (2 ** attempt));
+      if (retry.onRetry) retry.onRetry({ label, attempt: attempt + 1, code: error.code, delay });
+      retry.sleep(delay);
+      attempt++;
+    }
+  }
+}
+
+function readFileSync(file) {
+  return archiveFs.readFileSync(file);
+}
+
+function sha256(file, options) {
+  return retryLock(`Reading ${path.basename(file)}`, () => {
+    const data = archiveFs.readFileSync(file);
+    return crypto.createHash('sha256').update(data).digest('hex');
+  }, options);
+}
+
+function safeSha256(file, options) {
+  try { return sha256(file, options); } catch { return null; }
+}
+
+function exists(file) {
+  try { return archiveFs.existsSync(file); } catch { return false; }
+}
+
+function atomicWriteFile(file, data, retryOptions) {
+  const dir = path.dirname(file);
+  retryLock(`Creating directory ${dir}`, () => archiveFs.mkdirSync(dir, { recursive: true, mode: 0o700 }), retryOptions);
+  const temp = `${file}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  try {
+    retryLock(`Writing ${path.basename(file)}`, () => archiveFs.writeFileSync(temp, data, { mode: 0o600, flag: 'wx' }), retryOptions);
+    retryLock(`Replacing ${path.basename(file)}`, () => archiveFs.renameSync(temp, file), retryOptions);
+  } finally {
+    if (exists(temp)) {
+      try { retryLock(`Removing temporary file ${path.basename(temp)}`, () => archiveFs.unlinkSync(temp), retryOptions); }
+      catch { /* Best effort; stale temp cleanup handles it later. */ }
+    }
+  }
+}
+
+function copyFileExclusive(source, destination, label, retryOptions) {
+  retryLock(label, () => archiveFs.copyFileSync(source, destination, archiveFs.constants.COPYFILE_EXCL), retryOptions);
+}
+
+function renameReplace(source, destination, label, retryOptions) {
+  retryLock(label, () => archiveFs.renameSync(source, destination), retryOptions);
+}
+
+function unlinkTemp(file, retryOptions) {
+  if (!exists(file)) return;
+  try { retryLock(`Removing temporary file ${path.basename(file)}`, () => archiveFs.unlinkSync(file), retryOptions); }
+  catch { /* A stale temporary file is collected by cleanupStaleTemps. */ }
+}
+
+function removeDirectory(directory, retryOptions) {
+  retryLock(`Removing backup ${path.basename(directory)}`, () => archiveFs.rmSync(directory, { recursive: true, force: true }), retryOptions);
+}
+
 function discoverInstall() {
   const root = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
   const candidates = [path.join(root, 'Programs', 'Antigravity'), path.join(root, 'Programs', 'antigravity')];
-  return candidates.find(p => archiveFs.existsSync(path.join(p, 'resources', 'app.asar'))) || '';
+  return candidates.find(p => exists(path.join(p, 'resources', 'app.asar'))) || '';
 }
 
-function inspect(installDir) {
-  const root = path.resolve(installDir);
-  const archivePath = path.join(root, 'resources', 'app.asar');
-  const archive = parseArchive(archivePath);
-  const manifest = JSON.parse(readEntry(archive, 'package.json').toString('utf8'));
-  const ls = readEntry(archive, 'dist/languageServer.js').toString('utf8');
-  const defaults = readEntry(archive, 'dist/lsDefaults.js').toString('utf8');
-  const bridgeVersion = runtimeVersion(ls);
-  const installed = Boolean(bridgeVersion);
-  const canUpgrade = ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8'].includes(bridgeVersion);
-  const supported = manifest.name === 'antigravity' && SUPPORTED_VERSIONS.includes(manifest.version) &&
-    ls.split(START_ANCHOR).length === 2 && ls.split(ENV_ANCHOR).length === 2 &&
-    defaults.includes("exports.LS_CLOUD_CODE_ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com'") &&
-    defaults.includes("exports.LS_API_SERVER_URL = 'https://generativelanguage.googleapis.com'");
-  return { root, archivePath, version: manifest.version, installed, bridgeVersion, canUpgrade, supported, sha256: sha256(archivePath) };
+function isCleanOriginalArchive(archivePath, version) {
+  let archive;
+  try { archive = parseArchive(archivePath); }
+  catch { return false; }
+  try {
+    const manifest = JSON.parse(readEntry(archive, 'package.json').toString('utf8'));
+    const ls = readEntry(archive, 'dist/languageServer.js').toString('utf8');
+    const defaults = readEntry(archive, 'dist/lsDefaults.js').toString('utf8');
+    return manifest.name === 'antigravity' &&
+      (version === undefined || manifest.version === version) &&
+      SUPPORTED_VERSIONS.includes(manifest.version) &&
+      !runtimeVersion(ls) &&
+      ls.split(START_ANCHOR).length === 2 &&
+      ls.split(ENV_ANCHOR).length === 2 &&
+      defaults.includes("exports.LS_CLOUD_CODE_ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com'") &&
+      defaults.includes("exports.LS_API_SERVER_URL = 'https://generativelanguage.googleapis.com'");
+  } catch {
+    return false;
+  }
 }
 
-function matchingBackup(info) {
-  if (!info.canUpgrade) return null;
-  const resources = path.join(info.root, 'resources');
-  for (const name of archiveFs.readdirSync(resources).filter(item => /^openai-bridge-backup-[a-f0-9]{16}$/.test(item))) {
-    const backupDir = path.join(resources, name);
-    const backup = path.join(backupDir, 'app.asar');
+function describeBackup(root, name, currentSha) {
+  const directory = path.join(root, 'resources', name);
+  const backup = path.join(directory, 'app.asar');
+  const receiptPath = path.join(directory, 'receipt.json');
+  const entry = {
+    id: name,
+    directory,
+    backup,
+    receiptPath,
+    version: null,
+    bridgeVersion: null,
+    sourceSha256: null,
+    installedSha256: null,
+    previousInstalledSha256: null,
+    preparedAt: null,
+    valid: false,
+    matchesInstalled: false,
+    previousBackups: [],
+    error: null,
+    mtimeMs: 0,
+  };
+  try { entry.mtimeMs = archiveFs.statSync(directory).mtimeMs; } catch { entry.mtimeMs = 0; }
+  let receipt = null;
+  try {
+    receipt = JSON.parse(archiveFs.readFileSync(receiptPath, 'utf8'));
+    if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) throw new Error('Backup receipt is not an object.');
+    entry.version = typeof receipt.version === 'string' ? receipt.version : null;
+    entry.bridgeVersion = typeof receipt.bridgeVersion === 'string' ? receipt.bridgeVersion : null;
+    entry.sourceSha256 = typeof receipt.sourceSha256 === 'string' ? receipt.sourceSha256 : null;
+    entry.installedSha256 = typeof receipt.installedSha256 === 'string' ? receipt.installedSha256 : null;
+    entry.previousInstalledSha256 = typeof receipt.previousInstalledSha256 === 'string' ? receipt.previousInstalledSha256 : null;
+    entry.preparedAt = typeof receipt.preparedAt === 'string' ? receipt.preparedAt : null;
+    if (!entry.sourceSha256 || !entry.installedSha256 || !entry.version) throw new Error('Backup receipt is incomplete.');
+    if (typeof receipt.installDir !== 'string' || !samePath(receipt.installDir, root)) throw new Error('Backup belongs to a different installation.');
+    if (!exists(backup)) throw new Error('Backup archive is missing.');
+    const backupSha = sha256(backup);
+    if (backupSha !== entry.sourceSha256) throw new Error('Backup archive checksum does not match its receipt.');
+    if (name !== `openai-bridge-backup-${backupSha.slice(0, 16)}`) throw new Error('Backup folder name does not match its checksum.');
+    if (!isCleanOriginalArchive(backup, entry.version)) throw new Error('Backup is not a supported original archive.');
+    entry.valid = true;
+    entry.matchesInstalled = Boolean(currentSha && [entry.installedSha256, entry.previousInstalledSha256].includes(currentSha));
     try {
-      const receipt = JSON.parse(archiveFs.readFileSync(path.join(backupDir, 'receipt.json'), 'utf8'));
-      const sourceSha256 = sha256(backup);
-      if (!samePath(receipt.installDir, info.root) || receipt.version !== info.version ||
-          ![receipt.installedSha256, receipt.previousInstalledSha256].includes(info.sha256) || receipt.sourceSha256 !== sourceSha256 ||
-          name !== `openai-bridge-backup-${sourceSha256.slice(0, 16)}`) continue;
-      const original = parseArchive(backup);
-      const manifest = JSON.parse(readEntry(original, 'package.json').toString('utf8'));
-      const ls = readEntry(original, 'dist/languageServer.js').toString('utf8');
-      const defaults = readEntry(original, 'dist/lsDefaults.js').toString('utf8');
-      const supported = manifest.name === 'antigravity' && SUPPORTED_VERSIONS.includes(manifest.version) &&
-        !runtimeVersion(ls) && ls.split(START_ANCHOR).length === 2 &&
-        ls.split(ENV_ANCHOR).length === 2 &&
-        defaults.includes("exports.LS_CLOUD_CODE_ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com'") &&
-        defaults.includes("exports.LS_API_SERVER_URL = 'https://generativelanguage.googleapis.com'");
-      if (supported) return { backup, sourceSha256 };
-    } catch { /* Ignore incomplete or stale recovery records. */ }
+      entry.previousBackups = archiveFs.readdirSync(directory)
+        .filter(item => /^previous-[a-f0-9]{16}\.asar$/.test(item))
+        .map(item => ({ name: item, file: path.join(directory, item), sha256: safeSha256(path.join(directory, item)) }))
+        .filter(item => item.sha256 !== null);
+    } catch { entry.previousBackups = []; }
+  } catch (error) {
+    entry.error = error && error.message ? error.message : String(error);
+  }
+  return entry;
+}
+
+function enumerateBackups(root, currentSha) {
+  const resources = path.join(root, 'resources');
+  if (!exists(resources)) return [];
+  let names;
+  try { names = archiveFs.readdirSync(resources).filter(name => BACKUP_PATTERN.test(name)); }
+  catch { return []; }
+  const entries = names.map(name => describeBackup(root, name, currentSha));
+  return entries.sort((a, b) => {
+    if (a.valid !== b.valid) return a.valid ? -1 : 1;
+    const ta = Number.isFinite(a.mtimeMs) ? a.mtimeMs : 0;
+    const tb = Number.isFinite(b.mtimeMs) ? b.mtimeMs : 0;
+    return tb - ta;
+  });
+}
+
+function matchingBackup(info, backups = enumerateBackups(info.root, info.sha256)) {
+  if (!info.canUpgrade && !LEGACY_VERSIONS.includes(info.bridgeVersion || '')) return null;
+  for (const entry of backups) {
+    if (!entry.valid) continue;
+    if (entry.version !== info.version) continue;
+    if (![entry.installedSha256, entry.previousInstalledSha256].includes(info.sha256)) continue;
+    return { backup: entry.backup, sourceSha256: entry.sourceSha256, directory: entry.directory, id: entry.id, receipt: entry };
   }
   return null;
+}
+
+function unreadableInspection(root, archivePath, error, lockRetry) {
+  let backupChain = [];
+  try { backupChain = enumerateBackups(root, null); } catch { backupChain = []; }
+  return {
+    root,
+    archivePath,
+    version: null,
+    installed: false,
+    bridgeVersion: null,
+    canUpgrade: false,
+    supported: false,
+    layoutSupported: false,
+    versionSupported: false,
+    state: STATES.UNREADABLE,
+    status: STATES.UNREADABLE,
+    backupChain,
+    sha256: null,
+    error: error && error.message ? error.message : String(error),
+  };
+}
+
+function inspect(installDir, { tolerant = false, lockRetry } = {}) {
+  const root = path.resolve(installDir);
+  const archivePath = path.join(root, 'resources', 'app.asar');
+  let archive;
+  let manifest;
+  let ls;
+  let defaults;
+  let archiveSha;
+  try {
+    if (!exists(archivePath)) throw new Error(`Antigravity app.asar was not found at ${archivePath}.`);
+    archiveSha = sha256(archivePath, lockRetry);
+    archive = parseArchive(archivePath);
+    manifest = JSON.parse(readEntry(archive, 'package.json').toString('utf8'));
+    ls = readEntry(archive, 'dist/languageServer.js').toString('utf8');
+    defaults = readEntry(archive, 'dist/lsDefaults.js').toString('utf8');
+  } catch (error) {
+    if (tolerant) return unreadableInspection(root, archivePath, error, lockRetry);
+    throw error;
+  }
+  const bridgeVersion = runtimeVersion(ls);
+  const installed = Boolean(bridgeVersion);
+  const versionSupported = manifest.name === 'antigravity' && SUPPORTED_VERSIONS.includes(manifest.version);
+  const layoutSupported = ls.split(START_ANCHOR).length === 2 &&
+    ls.split(ENV_ANCHOR).length === 2 &&
+    defaults.includes("exports.LS_CLOUD_CODE_ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com'") &&
+    defaults.includes("exports.LS_API_SERVER_URL = 'https://generativelanguage.googleapis.com'");
+  const supported = versionSupported && layoutSupported;
+  const backupChain = enumerateBackups(root, archiveSha);
+  let canUpgrade = false;
+  let match = null;
+  if (supported && installed && LEGACY_VERSIONS.includes(bridgeVersion)) {
+    match = matchingBackup({ root, version: manifest.version, sha256: archiveSha, bridgeVersion, canUpgrade: true }, backupChain);
+    canUpgrade = Boolean(match);
+  }
+  let state;
+  if (!supported) state = STATES.UNSUPPORTED;
+  else if (installed) {
+    if (bridgeVersion === RUNTIME_VERSION) state = STATES.CURRENT;
+    else if (canUpgrade) state = STATES.UPGRADABLE;
+    else state = STATES.REPLACED;
+  } else {
+    const restoredOriginal = backupChain.some(entry => entry.valid && entry.sourceSha256 === archiveSha && entry.version === manifest.version);
+    state = backupChain.length > 0 && !restoredOriginal ? STATES.REPLACED : STATES.NOT_INSTALLED;
+  }
+  return {
+    root,
+    archivePath,
+    version: manifest.version,
+    installed,
+    bridgeVersion,
+    canUpgrade,
+    supported,
+    layoutSupported,
+    versionSupported,
+    state,
+    status: state,
+    backupChain,
+    sha256: archiveSha,
+    ...(state === STATES.UPGRADABLE && match ? { upgradeBackupId: match.id } : {}),
+  };
+}
+
+function inspectStatus(installDir, options = {}) {
+  return inspect(installDir, { ...options, tolerant: true });
 }
 
 function isAntigravityRunning() {
@@ -80,8 +335,67 @@ function isAntigravityRunning() {
   return /^"Antigravity\.exe"/im.test(output);
 }
 
-function prepare(installDir, { stageRoot = path.join(CONFIG_DIR, 'staging') } = {}) {
-  const info = inspect(installDir);
+function cleanupStaleTemps(installDir, {
+  stageRoot = path.join(CONFIG_DIR, 'staging'),
+  maxAgeMs = DEFAULT_TEMP_MAX_AGE_MS,
+  now = Date.now(),
+  lockRetry,
+} = {}) {
+  const removed = [];
+  const skipped = [];
+  const scan = (directory, depth) => {
+    if (!directory || depth < 0 || !exists(directory)) return;
+    let names;
+    try { names = archiveFs.readdirSync(directory, { withFileTypes: true }); }
+    catch { return; }
+    for (const dirent of names) {
+      const full = path.join(directory, dirent.name);
+      if (dirent.isSymbolicLink()) continue;
+      if (dirent.isDirectory()) {
+        if (depth > 0 && (BACKUP_PATTERN.test(dirent.name) || stageRoot && samePath(directory, path.resolve(stageRoot)))) {
+          scan(full, depth - 1);
+        }
+        continue;
+      }
+      if (!/\.tmp$/i.test(dirent.name)) continue;
+      let stat;
+      try { stat = archiveFs.statSync(full); }
+      catch { continue; }
+      if (now - stat.mtimeMs < maxAgeMs) continue;
+      try {
+        retryLock(`Removing stale temporary file ${dirent.name}`, () => archiveFs.unlinkSync(full), lockRetry);
+        removed.push(full);
+      } catch (error) {
+        skipped.push({ file: full, error: error && error.message ? error.message : String(error) });
+      }
+    }
+  };
+  if (installDir) {
+    const root = path.resolve(installDir);
+    const resources = path.join(root, 'resources');
+    scan(resources, 1);
+  }
+  if (stageRoot) {
+    const resolvedStage = path.resolve(stageRoot);
+    if (exists(resolvedStage)) {
+      try {
+        for (const dirent of archiveFs.readdirSync(resolvedStage, { withFileTypes: true })) {
+          if (dirent.isDirectory() && !dirent.isSymbolicLink()) scan(path.join(resolvedStage, dirent.name), 0);
+        }
+      } catch { /* Best effort cleanup. */ }
+      scan(resolvedStage, 0);
+    }
+  }
+  return { removed, skipped };
+}
+
+function prepare(installDir, {
+  stageRoot = path.join(CONFIG_DIR, 'staging'),
+  tempMaxAgeMs = DEFAULT_TEMP_MAX_AGE_MS,
+  cleanupTemps = true,
+  lockRetry,
+} = {}) {
+  const info = inspect(installDir, { lockRetry });
   let sourcePath = info.archivePath;
   let upgradeFrom;
   if (info.installed) {
@@ -92,8 +406,9 @@ function prepare(installDir, { stageRoot = path.join(CONFIG_DIR, 'staging') } = 
     upgradeFrom = info.bridgeVersion;
   }
   if (!info.supported) throw new Error(`This release supports Antigravity App ${SUPPORTED_VERSIONS.join(' and ')} with its original module layout. Detected ${info.version}.`);
+  if (cleanupTemps) cleanupStaleTemps(info.root, { stageRoot, maxAgeMs: tempMaxAgeMs, lockRetry });
   const directory = path.join(stageRoot, `${info.version}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`);
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  retryLock(`Creating staging folder ${path.basename(directory)}`, () => archiveFs.mkdirSync(directory, { recursive: true, mode: 0o700 }), lockRetry);
   const archive = parseArchive(sourcePath);
   let ls = readEntry(archive, 'dist/languageServer.js').toString('utf8');
   ls = ls.replace(START_ANCHOR, `${START_ANCHOR}\n    ${MARKER}\n    await require('./openai-bridge/bootstrap.cjs').beforeStart();`);
@@ -101,77 +416,200 @@ function prepare(installDir, { stageRoot = path.join(CONFIG_DIR, 'staging') } = 
   const replacements = { 'dist/languageServer.js': ls };
   const core = __dirname;
   for (const name of ['config.cjs', 'presets.cjs', 'transfer.cjs', 'credentials.cjs', 'protocol.cjs', 'transport.cjs', 'system-proxy.cjs', 'turn-guard.cjs', 'session-key.cjs', 'router.cjs', 'relay.cjs', 'relay-manager.cjs']) {
-    replacements[`dist/openai-bridge/core/${name}`] = fs.readFileSync(path.join(core, name));
+    replacements[`dist/openai-bridge/core/${name}`] = readFileSync(path.join(core, name));
   }
-  replacements['dist/openai-bridge/bootstrap.cjs'] = fs.readFileSync(path.join(core, '..', 'runtime', 'bootstrap.cjs'));
+  replacements['dist/openai-bridge/bootstrap.cjs'] = readFileSync(path.join(core, '..', 'runtime', 'bootstrap.cjs'));
   const stagedArchive = path.join(directory, 'app.asar');
   const summary = rewriteArchive(sourcePath, stagedArchive, replacements);
   const staged = parseArchive(stagedArchive);
   for (const [name, contents] of Object.entries(replacements)) {
     if (!readEntry(staged, name).equals(Buffer.from(contents))) throw new Error('Staged archive verification failed.');
   }
-  const plan = { schemaVersion: 1, bridgeVersion: RUNTIME_VERSION, ...(upgradeFrom && { upgradeFrom }), version: info.version, installDir: info.root,
-    sourceSha256: sha256(sourcePath), ...(upgradeFrom && { installedSourceSha256: info.sha256 }), stagedSha256: sha256(stagedArchive), files: summary.files,
-    preparedAt: new Date().toISOString() };
-  atomicWrite(path.join(directory, 'plan.json'), JSON.stringify(plan, null, 2));
+  const plan = {
+    schemaVersion: 1,
+    bridgeVersion: RUNTIME_VERSION,
+    ...(upgradeFrom && { upgradeFrom }),
+    version: info.version,
+    installDir: info.root,
+    sourceState: info.state,
+    sourceSha256: sha256(sourcePath, lockRetry),
+    ...(upgradeFrom && { installedSourceSha256: info.sha256 }),
+    stagedSha256: sha256(stagedArchive, lockRetry),
+    files: summary.files,
+    preparedAt: new Date().toISOString(),
+  };
+  atomicWriteFile(path.join(directory, 'plan.json'), JSON.stringify(plan, null, 2), lockRetry);
   return { ...plan, directory };
 }
 
-function apply(directory, { runningCheck = isAntigravityRunning } = {}) {
-  if (runningCheck()) throw new Error('Antigravity is running. Close it yourself when its active work is complete, then apply the prepared integration.');
-  const plan = JSON.parse(fs.readFileSync(path.join(directory, 'plan.json'), 'utf8'));
+function apply(directory, {
+  runningCheck = isAntigravityRunning,
+  lockRetry,
+  keepBackups = DEFAULT_BACKUP_KEEP,
+  cleanupTemps = true,
+  stageRoot = path.join(CONFIG_DIR, 'staging'),
+  tempMaxAgeMs = DEFAULT_TEMP_MAX_AGE_MS,
+} = {}) {
+  const conflictError = () => new Error('Antigravity is running. Close it yourself when its active work is complete, then apply the prepared integration.');
+  if (runningCheck()) throw conflictError();
+  const planPath = path.join(directory, 'plan.json');
+  const plan = JSON.parse(archiveFs.readFileSync(planPath, 'utf8'));
   if (plan.schemaVersion !== 1 || plan.bridgeVersion !== RUNTIME_VERSION) throw new Error('Unsupported installation plan. Prepare again.');
-  const info = inspect(plan.installDir);
+  const info = inspect(plan.installDir, { lockRetry });
   const staged = path.join(directory, 'app.asar');
   const upgrading = info.installed && info.bridgeVersion === plan.upgradeFrom && info.sha256 === plan.installedSourceSha256;
-  if (!info.supported || (info.installed && !upgrading) || (!upgrading && info.sha256 !== plan.sourceSha256) || sha256(staged) !== plan.stagedSha256) throw new Error('Antigravity or the prepared archive changed. Prepare again.');
+  if (!info.supported || (info.installed && !upgrading) || (!upgrading && info.sha256 !== plan.sourceSha256) || sha256(staged, lockRetry) !== plan.stagedSha256) {
+    throw new Error('Antigravity or the prepared archive changed. Prepare again.');
+  }
   const original = upgrading ? matchingBackup(info) : null;
   if (upgrading && (!original || original.sourceSha256 !== plan.sourceSha256)) throw new Error('The original application backup could not be verified. No files were replaced.');
-  const backupDir = path.join(plan.installDir, 'resources', `openai-bridge-backup-${plan.sourceSha256.slice(0, 16)}`);
-  archiveFs.mkdirSync(backupDir, { recursive: true });
+  if (cleanupTemps) cleanupStaleTemps(info.root, { stageRoot, maxAgeMs: tempMaxAgeMs, lockRetry });
+  const backupDir = path.join(info.root, 'resources', `openai-bridge-backup-${plan.sourceSha256.slice(0, 16)}`);
+  retryLock(`Creating backup folder ${path.basename(backupDir)}`, () => archiveFs.mkdirSync(backupDir, { recursive: true }), lockRetry);
   const backup = path.join(backupDir, 'app.asar');
-  if (!archiveFs.existsSync(backup)) archiveFs.copyFileSync(info.archivePath, backup, archiveFs.constants.COPYFILE_EXCL);
-  if (sha256(backup) !== plan.sourceSha256) throw new Error('The backup did not pass checksum verification.');
+  if (!exists(backup)) copyFileExclusive(info.archivePath, backup, 'Copying original application backup', lockRetry);
+  if (sha256(backup, lockRetry) !== plan.sourceSha256) throw new Error('The backup did not pass checksum verification.');
   if (upgrading) {
     const previous = path.join(backupDir, `previous-${info.sha256.slice(0, 16)}.asar`);
-    if (!archiveFs.existsSync(previous)) archiveFs.copyFileSync(info.archivePath, previous, archiveFs.constants.COPYFILE_EXCL);
-    if (sha256(previous) !== info.sha256) throw new Error('The previous runtime backup did not pass checksum verification.');
+    if (!exists(previous)) copyFileExclusive(info.archivePath, previous, 'Copying previous runtime backup', lockRetry);
+    if (sha256(previous, lockRetry) !== info.sha256) throw new Error('The previous runtime backup did not pass checksum verification.');
   }
-  const receipt = { ...plan, backupDir, installedSha256: plan.stagedSha256, previousInstalledSha256: info.sha256 };
+  const receipt = {
+    ...plan,
+    backupDir,
+    backupId: path.basename(backupDir),
+    installedSha256: plan.stagedSha256,
+    previousInstalledSha256: info.sha256,
+    appliedAt: new Date().toISOString(),
+  };
   // The durable receipt accepts the current and next verified archive hashes,
   // so a failure before or after atomic replacement remains recoverable.
-  atomicWrite(path.join(backupDir, 'receipt.json'), JSON.stringify(receipt, null, 2));
+  atomicWriteFile(path.join(backupDir, 'receipt.json'), JSON.stringify(receipt, null, 2), lockRetry);
   const temp = `${info.archivePath}.openai-bridge-${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
-    archiveFs.copyFileSync(staged, temp, archiveFs.constants.COPYFILE_EXCL);
+    copyFileExclusive(staged, temp, 'Staging the prepared application archive', lockRetry);
     if (runningCheck()) throw new Error('Antigravity started during installation. No files were replaced.');
-    if (sha256(info.archivePath) !== info.sha256) throw new Error('Antigravity changed during installation. Prepare again.');
-    archiveFs.renameSync(temp, info.archivePath);
-  } finally { if (archiveFs.existsSync(temp)) archiveFs.unlinkSync(temp); }
-  return receipt;
+    if (sha256(info.archivePath, lockRetry) !== info.sha256) throw new Error('Antigravity changed during installation. Prepare again.');
+    renameReplace(temp, info.archivePath, 'Replacing Antigravity app.asar', lockRetry);
+  } finally {
+    unlinkTemp(temp, lockRetry);
+  }
+  if (cleanupTemps) cleanupStaleTemps(info.root, { stageRoot, maxAgeMs: tempMaxAgeMs, lockRetry });
+  let pruned = [];
+  try { pruned = pruneBackups(info.root, { keep: keepBackups, lockRetry }).removed; } catch { /* Pruning is best effort after a successful install. */ }
+  return { ...receipt, prunedBackups: pruned };
 }
 
-function restore(installDir, { runningCheck = isAntigravityRunning } = {}) {
+function pruneBackups(installDir, { keep = 2, lockRetry } = {}) {
+  const root = path.resolve(installDir);
+  const keepCount = Math.max(1, Number.isSafeInteger(keep) ? keep : 2);
+  const backups = enumerateBackups(root, null).map(entry => {
+    let mtimeMs = 0;
+    try { mtimeMs = archiveFs.statSync(entry.directory).mtimeMs; } catch { mtimeMs = 0; }
+    return { ...entry, mtimeMs };
+  });
+  const sorted = backups.sort((a, b) => {
+    if (a.valid !== b.valid) return a.valid ? -1 : 1;
+    return b.mtimeMs - a.mtimeMs;
+  });
+  const kept = sorted.slice(0, keepCount).map(entry => entry.id);
+  const removed = [];
+  for (const entry of sorted.slice(keepCount)) {
+    removeDirectory(entry.directory, lockRetry);
+    removed.push(entry.id);
+  }
+  return { kept, removed };
+}
+
+function restore(installDir, {
+  runningCheck = isAntigravityRunning,
+  lockRetry,
+  backupId,
+  cleanupTemps = true,
+  stageRoot = path.join(CONFIG_DIR, 'staging'),
+  tempMaxAgeMs = DEFAULT_TEMP_MAX_AGE_MS,
+} = {}) {
   if (runningCheck()) throw new Error('Close Antigravity yourself before restoring the integration.');
-  const info = inspect(installDir);
+  const info = inspect(installDir, { lockRetry });
   if (!info.installed) throw new Error('This installation does not contain the bridge.');
-  const resources = path.join(installDir, 'resources');
-  for (const dir of archiveFs.readdirSync(resources).filter(n => /^openai-bridge-backup-[a-f0-9]{16}$/.test(n))) {
-    const receiptPath = path.join(resources, dir, 'receipt.json');
-    if (!archiveFs.existsSync(receiptPath)) continue;
-    const receipt = JSON.parse(archiveFs.readFileSync(receiptPath, 'utf8'));
+  if (cleanupTemps) cleanupStaleTemps(info.root, { stageRoot, maxAgeMs: tempMaxAgeMs, lockRetry });
+  const resources = path.join(info.root, 'resources');
+  const directories = backupId
+    ? (BACKUP_PATTERN.test(String(backupId)) ? [String(backupId)] : [])
+    : archiveFs.readdirSync(resources).filter(name => BACKUP_PATTERN.test(name)).sort().reverse();
+  if (!directories.length) throw new Error('No matching backup was found. No files were changed.');
+  for (const name of directories) {
+    const receiptPath = path.join(resources, name, 'receipt.json');
+    if (!exists(receiptPath)) continue;
+    let receipt;
+    try { receipt = JSON.parse(archiveFs.readFileSync(receiptPath, 'utf8')); }
+    catch { continue; }
+    if (!receipt || typeof receipt !== 'object') continue;
     if (![receipt.installedSha256, receipt.previousInstalledSha256].includes(info.sha256)) continue;
-    const backup = path.join(resources, dir, 'app.asar');
-    if (sha256(backup) !== receipt.sourceSha256) throw new Error('Original backup checksum does not match.');
+    const backup = path.join(resources, name, 'app.asar');
+    if (!exists(backup) || sha256(backup, lockRetry) !== receipt.sourceSha256) throw new Error('Original backup checksum does not match.');
+    if (!isCleanOriginalArchive(backup, receipt.version)) throw new Error('Original backup is not a recognized application archive.');
     const temp = `${info.archivePath}.restore-${crypto.randomBytes(4).toString('hex')}.tmp`;
     try {
-      archiveFs.copyFileSync(backup, temp, archiveFs.constants.COPYFILE_EXCL);
-      if (runningCheck() || sha256(info.archivePath) !== info.sha256) throw new Error('Antigravity started or changed during restore.');
-      archiveFs.renameSync(temp, info.archivePath);
-    } finally { if (archiveFs.existsSync(temp)) archiveFs.unlinkSync(temp); }
-    return { restored: true, version: receipt.version };
+      copyFileExclusive(backup, temp, 'Staging the original application archive', lockRetry);
+      if (runningCheck() || sha256(info.archivePath, lockRetry) !== info.sha256) throw new Error('Antigravity started or changed during restore.');
+      renameReplace(temp, info.archivePath, 'Restoring Antigravity app.asar', lockRetry);
+    } finally {
+      unlinkTemp(temp, lockRetry);
+    }
+    if (cleanupTemps) cleanupStaleTemps(info.root, { stageRoot, maxAgeMs: tempMaxAgeMs, lockRetry });
+    return { restored: true, version: receipt.version, backupId: name, sha256: receipt.sourceSha256 };
   }
   throw new Error('No matching backup was found. No files were changed.');
 }
 
-module.exports = { SUPPORTED_VERSIONS, RUNTIME_VERSION, MARKER, discoverInstall, inspect, prepare, apply, restore, isAntigravityRunning, sha256 };
+function reapply(installDir, {
+  runningCheck = isAntigravityRunning,
+  lockRetry,
+  stageRoot = path.join(CONFIG_DIR, 'staging'),
+  tempMaxAgeMs = DEFAULT_TEMP_MAX_AGE_MS,
+  keepBackups = DEFAULT_BACKUP_KEEP,
+} = {}) {
+  const before = inspect(installDir, { tolerant: true, lockRetry });
+  if (before.state === STATES.CURRENT) return { reapplied: false, reason: 'current', inspection: before };
+  if (![STATES.NOT_INSTALLED, STATES.REPLACED, STATES.UPGRADABLE].includes(before.state)) {
+    throw new Error(`The integration cannot be reapplied automatically because the application state is ${before.state}.`);
+  }
+  if (runningCheck()) throw new Error('Antigravity is running. Close it before automatic integration reapply.');
+  let plan;
+  try {
+    plan = prepare(installDir, { stageRoot, lockRetry, tempMaxAgeMs });
+    const receipt = apply(plan.directory, { runningCheck, lockRetry, stageRoot, tempMaxAgeMs, keepBackups });
+    return { reapplied: true, plan, receipt, inspection: inspect(installDir, { tolerant: true, lockRetry }) };
+  } catch (error) {
+    if (plan?.directory) {
+      try { removeDirectory(plan.directory, lockRetry); } catch { /* Best effort cleanup. */ }
+    }
+    throw error;
+  }
+}
+
+function verify(installDir, options = {}) {
+  const info = inspectStatus(installDir, options);
+  const chain = info.backupChain || [];
+  const validChain = chain.filter(entry => entry.valid);
+  const currentBackup = info.installed ? validChain.find(entry => entry.matchesInstalled) : null;
+  const ok = info.state !== STATES.UNREADABLE && chain.every(entry => entry.valid) &&
+    (info.installed ? Boolean(currentBackup) : true);
+  return {
+    ok,
+    state: info.state,
+    sha256: info.sha256,
+    backupChain: chain,
+    currentBackupId: currentBackup?.id || null,
+    inspection: info,
+  };
+}
+
+module.exports = {
+  STATES, SUPPORTED_VERSIONS, LEGACY_VERSIONS, RUNTIME_VERSION, MARKER,
+  DEFAULT_BACKUP_KEEP, DEFAULT_TEMP_MAX_AGE_MS,
+  discoverInstall, inspect, inspectStatus, prepare, apply, restore, rollback: restore,
+  pruneBackups, cleanupStaleTemps, reapply, verify, listBackups: (installDir, options) => inspectStatus(installDir, options).backupChain,
+  isAntigravityRunning, sha256, isLockError, retryLock,
+};
