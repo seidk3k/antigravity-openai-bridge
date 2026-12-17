@@ -12,6 +12,7 @@
     reasoningEffort: '', tokenParameter: 'auto', supportsImages: false, enabled: true, parameterMode: 'auto' });
   const RELAY_DEFAULTS = Object.freeze({ enabled: false, proxyMode: 'direct', proxyUrl: '',
     forceStream: false, filterPlaceholders: false, timeoutMs: 180000 });
+  const NETWORK_DEFAULTS = Object.freeze({ localProxyEnabled: false, upstreamProxy: '', upstreamDns: '', connectTarget: {} });
 
   function project(source, fields) {
     const result = {};
@@ -24,16 +25,40 @@
   function relayInput(source) {
     return { ...RELAY_DEFAULTS, ...project(source, Object.keys(RELAY_DEFAULTS)) };
   }
+  function redactProxyUrl(value) {
+    const text = String(value || '').trim();
+    if (!text) return '';
+    return text.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]+@/i, '$1');
+  }
+  function connectTargetValue(source) {
+    if (source && typeof source === 'object' && !Array.isArray(source)) {
+      const result = {};
+      for (const [key, value] of Object.entries(source)) if (typeof value === 'string') result[key] = value;
+      return result;
+    }
+    return {};
+  }
+  function networkInput(source, redact = false) {
+    const upstreamProxy = String(source?.upstreamProxy || '').trim();
+    return {
+      localProxyEnabled: source?.localProxyEnabled === true,
+      upstreamProxy: redact ? redactProxyUrl(upstreamProxy) : upstreamProxy,
+      upstreamDns: Array.isArray(source?.upstreamDns) ? source.upstreamDns.join(',') : String(source?.upstreamDns || '').trim(),
+      connectTarget: connectTargetValue(source?.connectTarget),
+    };
+  }
   function profileInput(source, changes = {}) {
     return { ...project(source, ['id', 'revision', 'name', 'baseUrl', 'apiMode', 'enabled', 'timeoutMs']),
       spoofOpenCode: source?.spoofOpenCode === true,
       normalizeCompatState: source?.normalizeCompatState === true,
+      ...networkInput(source),
       models: (source.models || []).map(model => modelInput(model)), relay: relayInput(source.relay), ...changes };
   }
   function presetProfile(source) {
     return { ...project(source, ['name', 'baseUrl', 'apiMode', 'enabled', 'timeoutMs']),
       spoofOpenCode: source?.spoofOpenCode === true,
       normalizeCompatState: source?.normalizeCompatState === true,
+      ...networkInput(source, true),
       models: (source.models || []).map(model => modelInput(model, false)), relay: relayInput(source.relay) };
   }
   function modelValues(source = {}) {
@@ -100,6 +125,42 @@
             url.username || url.password || url.search || url.hash || url.pathname !== '/') throw new Error();
       } catch { errors.push('proxyInvalid'); }
     }
+    if (typeof input.upstreamProxy === 'string' && input.upstreamProxy.trim()) {
+      try {
+        const text = input.upstreamProxy.trim();
+        if (/[\x00-\x20\x7f]/.test(text)) throw new Error();
+        const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `http://${text}`);
+        if (!['http:', 'https:'].includes(url.protocol) || !url.hostname || url.search || url.hash || (url.pathname && url.pathname !== '/')) throw new Error();
+        if (url.port && (!/^\d+$/.test(url.port) || Number(url.port) < 1 || Number(url.port) > 65535)) throw new Error();
+      } catch { errors.push('upstreamProxyInvalid'); }
+    }
+    if (typeof input.upstreamDns === 'string' && input.upstreamDns.trim()) {
+      const servers = input.upstreamDns.split(/[\s,;]+/).filter(Boolean);
+      const valid = servers.length > 0 && servers.every(server => {
+        let value = server;
+        if (`${value}`.startsWith('[')) {
+          const close = value.indexOf(']');
+          if (close < 0) return false;
+          const rest = value.slice(close + 1);
+          value = value.slice(1, close);
+          if (rest && !/^:\d{1,5}$/.test(rest)) return false;
+          return /^[0-9a-f:.]+$/i.test(value) && value.includes(':');
+        }
+        const colon = value.lastIndexOf(':');
+        if (colon > 0 && value.indexOf(':') === colon) {
+          if (!/^\d{1,5}$/.test(value.slice(colon + 1))) return false;
+          value = value.slice(0, colon);
+        }
+        return /^(?:\d{1,3}\.){3}\d{1,3}$/.test(value) && value.split('.').every(part => Number(part) <= 255) || /^[0-9a-f:]+$/i.test(value) && value.includes(':');
+      });
+      if (!valid) errors.push('dnsInvalid');
+    }
+    if (input.connectTarget !== undefined && input.connectTarget !== null) {
+      const target = input.connectTarget;
+      if (typeof target !== 'object' || Array.isArray(target) ||
+          Object.entries(target).some(([key, value]) => typeof key !== 'string' || !key.trim() || /[\x00-\x1f\x7f\s/\\@?#]/.test(key.trim()) ||
+            typeof value !== 'string' || !value.trim() || /[\x00-\x1f\x7f\s/\\@?#]/.test(value.trim()))) errors.push('connectTargetInvalid');
+    }
     return [...new Set(errors)];
   }
   function reportView(report) {
@@ -112,6 +173,6 @@
         category: String(check.category || '').slice(0, 100), message: String(check.message || '').slice(0, 2000),
       })) };
   }
-  return { MODEL_FIELDS, GENERIC_MODEL, RELAY_DEFAULTS, modelInput, modelValues, relayInput,
-    profileInput, presetProfile, normalizeDiscovered, visibleModels, optionalNumber, validateDraft, reportView };
+  return { MODEL_FIELDS, GENERIC_MODEL, RELAY_DEFAULTS, NETWORK_DEFAULTS, modelInput, modelValues, relayInput,
+    redactProxyUrl, networkInput, profileInput, presetProfile, normalizeDiscovered, visibleModels, optionalNumber, validateDraft, reportView };
 });

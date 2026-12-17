@@ -133,6 +133,7 @@
       if (profile.relay?.enabled) badges.append(element('span', 'pill', t('relayEnabled')));
       if (profile.spoofOpenCode === true) badges.append(element('span', 'pill', t('opencodeProfileBadge')));
       if (profile.normalizeCompatState === true) badges.append(element('span', 'pill', t('normalizeCompatBadge')));
+      if (profile.localProxyEnabled === true) badges.append(element('span', 'pill', t('localProxyBadge')));
       title.append(badges);
       const actions = element('div', 'card-actions');
       const enabled = button(profile.enabled === false ? 'enable' : 'disable', () => void action(async () => {
@@ -369,6 +370,11 @@
     $('#profile-enabled').checked = profile.enabled !== false;
     $('#opencode-profile').checked = profile.spoofOpenCode === true;
     $('#normalize-compat').checked = profile.normalizeCompatState === true;
+    $('#local-proxy').checked = profile.localProxyEnabled === true;
+    $('#upstream-proxy').value = profile.upstreamProxy || '';
+    $('#upstream-dns').value = Array.isArray(profile.upstreamDns) ? profile.upstreamDns.join(', ') : (profile.upstreamDns || '');
+    $('#connect-target').value = profile.connectTarget && typeof profile.connectTarget === 'object' &&
+      Object.keys(profile.connectTarget).length ? JSON.stringify(profile.connectTarget) : '';
     const relay = H.relayInput(profile.relay);
     $('#relay-enabled').checked = relay.enabled;
     $('#relay-proxy-mode').value = relay.proxyMode;
@@ -401,12 +407,24 @@
     $('#profile-dialog').close();
   }
   function readDraft(secrets = true) {
+    let connectTarget = {};
+    const rawConnectTarget = $('#connect-target').value.trim();
+    if (rawConnectTarget) {
+      try {
+        connectTarget = JSON.parse(rawConnectTarget);
+        if (!connectTarget || typeof connectTarget !== 'object' || Array.isArray(connectTarget)) throw new Error();
+      } catch { throw new Error(t('connectTargetInvalid')); }
+    }
     const draft = {
       id: state.editing?.id, revision: state.editing?.revision,
       name: $('#provider-name').value.trim(), baseUrl: $('#base-url').value.trim(), apiMode: $('#api-mode').value,
       enabled: $('#profile-enabled').checked, timeoutMs: Math.round(Number($('#timeout').value) * 1000),
       spoofOpenCode: $('#opencode-profile').checked,
       normalizeCompatState: $('#normalize-compat').checked,
+      localProxyEnabled: $('#local-proxy').checked,
+      upstreamProxy: $('#upstream-proxy').value.trim(),
+      upstreamDns: $('#upstream-dns').value.trim(),
+      connectTarget,
       models: $$('.model-form').map(readModel),
       relay: { enabled: $('#relay-enabled').checked, proxyMode: $('#relay-proxy-mode').value,
         proxyUrl: $('#relay-proxy-url').value.trim(), timeoutMs: Math.round(Number($('#relay-timeout').value) * 1000),

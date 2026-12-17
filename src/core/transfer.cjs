@@ -1,6 +1,7 @@
 'use strict';
 
-const { normalizeBaseUrl, validateModel, validateRelay } = require('./config.cjs');
+const { normalizeBaseUrl, validateModel, validateRelay, validateUpstreamDns, validateConnectTarget } = require('./config.cjs');
+const { redactUpstreamProxy } = require('./upstream-proxy.cjs');
 
 const FORMAT = 'antigravity-bridge-profiles';
 const VERSION = 1;
@@ -82,6 +83,10 @@ function projectProfile(input) {
     enabled: safeBoolean(input.enabled, true, 'Profile enabled'),
     spoofOpenCode: safeBoolean(input.spoofOpenCode, false, 'OpenCode compatibility profile'),
     normalizeCompatState: safeBoolean(input.normalizeCompatState, false, 'Client state compatibility normalization'),
+    localProxyEnabled: safeBoolean(input.localProxyEnabled, false, 'Local proxy bridge'),
+    upstreamProxy: (() => { try { return redactUpstreamProxy(input.upstreamProxy); } catch { return ''; } })(),
+    upstreamDns: validateUpstreamDns(input.upstreamDns),
+    connectTarget: validateConnectTarget(input.connectTarget),
     timeoutMs: safeTimeout(input.timeoutMs),
     // validateRelay has a strict output whitelist and only accepts loopback
     // proxy URLs without credentials, path identifiers, query or fragment.

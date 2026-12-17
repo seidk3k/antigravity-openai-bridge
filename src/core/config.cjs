@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
+const { normalizeUpstreamProxy, redactUpstreamProxy } = require('./upstream-proxy.cjs');
+const { normalizeDnsServers } = require('./dns-router.cjs');
 
 const CONFIG_DIR = path.join(os.homedir(), '.antigravity-openai-bridge');
 const EFFORTS = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -150,6 +152,53 @@ function validateModel(input, previous, slot) {
   };
 }
 
+function validateUpstreamProxy(value) {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string') throw new Error('Upstream proxy must be a string.');
+  if (!value.trim()) return '';
+  return normalizeUpstreamProxy(value);
+}
+
+function validateUpstreamDns(value) {
+  if (value === undefined || value === null || value === '') return '';
+  const servers = normalizeDnsServers(value);
+  return servers.join(',');
+}
+
+function validateConnectTarget(value) {
+  if (value === undefined || value === null || value === '') return {};
+  if (typeof value === 'string') {
+    const raw = value.trim();
+    if (!raw) return {};
+    let parsed;
+    try { parsed = JSON.parse(raw); }
+    catch {
+      parsed = {};
+      for (const pair of raw.split(/[,\n;]+/)) {
+        if (!pair.trim()) continue;
+        const index = pair.indexOf('=');
+        if (index < 1) throw new Error('Connect target mapping must be a JSON object or host=target pairs.');
+        parsed[pair.slice(0, index).trim()] = pair.slice(index + 1).trim();
+      }
+    }
+    value = parsed;
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Connect target mapping must be an object.');
+  }
+  const result = {};
+  for (const [key, val] of Object.entries(value)) {
+    if (typeof key !== 'string' || !key.trim() || key.trim().length > 255 || /[\x00-\x1f\x7f\s/\\@?#]/.test(key.trim())) {
+      throw new Error('Connect target source host is invalid.');
+    }
+    if (typeof val !== 'string' || !val.trim() || val.trim().length > 255 || /[\x00-\x1f\x7f\s/\\@?#]/.test(val.trim())) {
+      throw new Error('Connect target destination is invalid.');
+    }
+    result[key.trim()] = val.trim();
+  }
+  return result;
+}
+
 function profileSettings(input, previous) {
   const apiMode = input.apiMode ?? 'chat';
   if (!['chat', 'responses'].includes(apiMode)) throw new Error('Invalid API mode.');
@@ -159,6 +208,22 @@ function profileSettings(input, previous) {
   const normalizeCompatState = input.normalizeCompatState === undefined
     ? previous?.normalizeCompatState === true
     : boolean(input.normalizeCompatState, false, 'Client state compatibility normalization');
+  const nestedLocalProxy = input.localProxy && typeof input.localProxy === 'object' && !Array.isArray(input.localProxy)
+    ? input.localProxy : {};
+  const localProxyEnabled = input.localProxyEnabled !== undefined
+    ? boolean(input.localProxyEnabled, false, 'Local proxy bridge')
+    : typeof input.localProxy === 'boolean'
+      ? boolean(input.localProxy, false, 'Local proxy bridge')
+      : nestedLocalProxy.enabled !== undefined
+        ? boolean(nestedLocalProxy.enabled, false, 'Local proxy bridge')
+        : previous?.localProxyEnabled === true;
+  const upstreamProxyInput = input.upstreamProxy !== undefined ? input.upstreamProxy
+    : nestedLocalProxy.upstreamProxy !== undefined ? nestedLocalProxy.upstreamProxy : previous?.upstreamProxy;
+  const upstreamDnsInput = input.upstreamDns !== undefined ? input.upstreamDns
+    : nestedLocalProxy.upstreamDns !== undefined ? nestedLocalProxy.upstreamDns
+      : nestedLocalProxy.dns !== undefined ? nestedLocalProxy.dns : previous?.upstreamDns;
+  const connectTargetInput = input.connectTarget !== undefined ? input.connectTarget
+    : nestedLocalProxy.connectTarget !== undefined ? nestedLocalProxy.connectTarget : previous?.connectTarget;
   return {
     name: text(input.name, 'Profile name', 100),
     baseUrl: normalizeBaseUrl(input.baseUrl),
@@ -168,6 +233,10 @@ function profileSettings(input, previous) {
     relay: validateRelay(input.relay === undefined ? previous?.relay : input.relay),
     spoofOpenCode,
     normalizeCompatState,
+    localProxyEnabled,
+    upstreamProxy: validateUpstreamProxy(upstreamProxyInput),
+    upstreamDns: validateUpstreamDns(upstreamDnsInput),
+    connectTarget: validateConnectTarget(connectTargetInput),
   };
 }
 
@@ -175,10 +244,21 @@ const profileRevision = profile => crypto.createHash('sha256').update(JSON.strin
 const revisionError = () => new Error('This provider changed in another window. Close this editor and reopen it to load the latest settings.');
 const newId = () => crypto.randomBytes(8).toString('hex');
 
+function safeVisibleNetwork(profile) {
+  let upstreamProxy = '';
+  try { upstreamProxy = validateUpstreamProxy(profile.upstreamProxy); } catch { upstreamProxy = ''; }
+  let upstreamDns = '';
+  try { upstreamDns = validateUpstreamDns(profile.upstreamDns); } catch { upstreamDns = ''; }
+  let connectTarget = {};
+  try { connectTarget = validateConnectTarget(profile.connectTarget); } catch { connectTarget = {}; }
+  return { localProxyEnabled: profile.localProxyEnabled === true, upstreamProxy, upstreamDns, connectTarget };
+}
+
 function visibleProfiles(profiles) {
   return profiles.map(profile => {
     const { credentials, ...p } = profile;
-    return { ...p, spoofOpenCode: p.spoofOpenCode === true, normalizeCompatState: p.normalizeCompatState === true, relay: validateRelay(p.relay),
+    return { ...p, spoofOpenCode: p.spoofOpenCode === true, normalizeCompatState: p.normalizeCompatState === true,
+      ...safeVisibleNetwork(p), relay: validateRelay(p.relay),
       models: p.models.map(m => ({ ...m, parameterMode: m.parameterMode ?? 'auto' })),
       keyHint: p.keyHint || '', hasCredentials: Boolean(credentials), revision: profileRevision(profile) };
   });
@@ -305,6 +385,14 @@ class ConfigStore {
     return this.list();
   }
 
+  readUpstreamProxy() {
+    return require('./upstream-proxy.cjs').readUpstreamProxy(this.directory);
+  }
+
+  saveUpstreamProxy(value) {
+    return require('./upstream-proxy.cjs').saveUpstreamProxy(this.directory, value);
+  }
+
   exportSafe() {
     return require('./transfer.cjs').exportSafe(this.read().profiles);
   }
@@ -356,13 +444,15 @@ class ConfigStore {
       const spoofOpenCode = p.spoofOpenCode === true;
       const normalizeCompatState = p.normalizeCompatState === true;
       const headers = applyOpenCodeProfile(validateHeaders(secrets.headers), spoofOpenCode);
+      const network = safeVisibleNetwork(p);
       return p.models.filter(m => m.enabled).map(m => ({ ...m, parameterMode: m.parameterMode ?? 'auto', profileId: p.id, profileName: p.name,
         baseUrl: normalizeBaseUrl(p.baseUrl), apiMode: p.apiMode, timeoutMs: p.timeoutMs, spoofOpenCode, normalizeCompatState,
-        relay: validateRelay(p.relay), apiKey: secrets.apiKey, headers: { ...headers } }));
+        ...network, relay: validateRelay(p.relay), apiKey: secrets.apiKey, headers: { ...headers } }));
     });
     this.resolvedCache = { source, models };
     return models;
   }
 }
 
-module.exports = { ConfigStore, CONFIG_DIR, OPENCODE_USER_AGENT, applyOpenCodeProfile, atomicWrite, normalizeBaseUrl, endpoint, validateHeaders, validateModel, validateRelay };
+module.exports = { ConfigStore, CONFIG_DIR, OPENCODE_USER_AGENT, applyOpenCodeProfile, atomicWrite, normalizeBaseUrl, endpoint, validateHeaders, validateModel, validateRelay,
+  validateUpstreamProxy, validateUpstreamDns, validateConnectTarget, redactUpstreamProxy };

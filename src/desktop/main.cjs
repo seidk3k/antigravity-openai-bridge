@@ -16,11 +16,16 @@ const { auditCompatibility } = require('../core/compatibility.cjs');
 const { diagnoseSignIn } = require('../core/login-doctor.cjs');
 const { validateValidationUrl } = require('../core/oauth-url.cjs');
 const { setContextUsageIndicator } = require('../core/native-settings.cjs');
+const { LocalProxyBridge } = require('../core/local-proxy.cjs');
+const { probeUpstreamProxy, readUpstreamProxy, saveUpstreamProxy, redactUpstreamProxy } = require('../core/upstream-proxy.cjs');
+const { DnsRouter } = require('../core/dns-router.cjs');
 
 let window;
 let store;
 let relayManager;
 let presets;
+let localProxyBridge;
+let dnsRouter;
 let currentPlan;
 let language = 'ru';
 const locale = (ru, en) => language === 'ru' ? ru : en;
@@ -73,6 +78,8 @@ app.whenReady().then(async () => {
     if (!profile) throw new Error('Provider profile was removed.');
     return store.unseal(profile);
   } });
+  localProxyBridge = new LocalProxyBridge({ directory: CONFIG_DIR, upstreamProxy: readUpstreamProxy(CONFIG_DIR) });
+  dnsRouter = new DnsRouter();
   window = new BrowserWindow({ width: 1260, height: 900, minWidth: 960, minHeight: 700,
     backgroundColor: '#0b1019', title: 'Antigravity OpenAI Bridge · Local 0.2.0', autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
@@ -183,6 +190,35 @@ app.whenReady().then(async () => {
     return relayManager.status(); // Starts only a loopback listener: no external probe.
   });
   handle('bridge:stop-relay', id => relayManager.stop(id));
+  handle('bridge:local-proxy-status', () => localProxyBridge.status());
+  handle('bridge:local-proxy-start', async input => {
+    const options = input && typeof input === 'object' && !Array.isArray(input) ? { ...input } : {};
+    if (options.profileId) {
+      const profile = store.list().find(p => p.id === options.profileId);
+      if (!profile) throw new Error('Save the profile first.');
+      options.connectTarget = profile.connectTarget || {};
+      options.upstreamProxy = profile.upstreamProxy || readUpstreamProxy(CONFIG_DIR);
+      delete options.profileId;
+    }
+    return localProxyBridge.start(options);
+  });
+  handle('bridge:local-proxy-stop', () => localProxyBridge.stop());
+  handle('bridge:upstream-proxy-probe', (value, options) => probeUpstreamProxy(value, options && typeof options === 'object' ? options : {}));
+  handle('bridge:upstream-proxy-get', () => redactUpstreamProxy(readUpstreamProxy(CONFIG_DIR)));
+  handle('bridge:upstream-proxy-save', value => {
+    const saved = saveUpstreamProxy(CONFIG_DIR, value);
+    if (localProxyBridge) localProxyBridge.configure({ upstreamProxy: saved || null });
+    return redactUpstreamProxy(saved);
+  });
+  handle('bridge:dns-probe', async (host, options) => {
+    if (typeof host !== 'string' || !host.trim()) throw new Error('A hostname or IP address is required.');
+    const safeOptions = options && typeof options === 'object' ? options : {};
+    if (safeOptions.upstreamDns !== undefined) dnsRouter.setUpstreamDns(safeOptions.upstreamDns);
+    return dnsRouter.probeHost(host.trim(), {
+      port: safeOptions.port, timeoutMs: safeOptions.timeoutMs, force: safeOptions.force === true,
+    });
+  });
+  handle('bridge:dns-feedback', (host, ip, answered) => dnsRouter.feedback(host, ip, answered));
   handle('bridge:open-folder', key => {
     const folder = key === 'config' ? CONFIG_DIR : key === 'release' ? path.dirname(app.getPath('exe')) : null;
     if (!folder) throw new Error('Unknown application folder.');
@@ -195,5 +231,5 @@ app.whenReady().then(async () => {
   app.quit();
 });
 
-app.on('before-quit', () => { if (relayManager) void relayManager.close(); });
+app.on('before-quit', () => { if (relayManager) void relayManager.close(); if (localProxyBridge) void localProxyBridge.stop(); });
 app.on('window-all-closed', () => app.quit());
