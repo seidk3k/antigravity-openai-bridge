@@ -8,12 +8,13 @@ const { spawn, execFileSync } = require('node:child_process');
 const { pipeline } = require('node:stream/promises');
 const { ConfigStore, CONFIG_DIR, atomicWrite, endpoint, normalizeBaseUrl } = require('./config.cjs');
 const { createCredentialStorage } = require('./credentials.cjs');
-const { request, readLimited, parseSSE } = require('./transport.cjs');
+const { request, readLimited, parseSSE, decodeStream } = require('./transport.cjs');
+const { ResponsesAccumulator } = require('./relay.cjs');
 const { compressResponsesInput } = require('./turn-guard.cjs');
 const { responsesSessionKey } = require('./session-key.cjs');
 
 const STATE_NAME = 'responses-adapter.json';
-const CACHE_PAUSE_MESSAGE = 'The provider paused GPT models because the recent prompt-cache hit rate is below its limit. Wait for the pause window or use a different API key.';
+const CACHE_PAUSE_MESSAGE = 'The provider paused GPT models because the recent prompt-cache hit rate is below its limit. Wait for the pause window, check provider usage, or contact provider support.';
 const CACHE_PAUSE_COOLDOWN_MS = 15 * 60 * 1000;
 const runtimeFile = directory => path.join(directory, 'responses-adapter-runtime.json');
 const adapterUrl = state => `http://127.0.0.1:${state.port}/${state.token}/v1`;
@@ -109,9 +110,11 @@ async function startResponsesAdapter({ state, loadCredentials, onStatus = () => 
       }
       const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
       if (credentials.apiKey) headers.authorization = `Bearer ${credentials.apiKey}`;
-      for (const [name, value] of Object.entries(credentials.headers || {})) headers[name.toLowerCase()] = value;
+      for (const [name, value] of Object.entries(credentials.headers || {})) {
+        if (name.toLowerCase() !== 'user-agent') headers[name.toLowerCase()] = value;
+      }
       if (bytes) headers['content-length'] = String(bytes.length);
-      const response = await request(endpoint(upstream, route.slice(1)), {
+      let response = await request(endpoint(upstream, route.slice(1)), {
         method: req.method, body: bytes, headers, signal: controller.signal, timeoutMs: state.timeoutMs,
       });
       if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -128,20 +131,18 @@ async function startResponsesAdapter({ state, loadCredentials, onStatus = () => 
         }
         reply(res, response.statusCode >= 400 ? response.statusCode : 502, { error: { message: `Coding gateway returned HTTP ${response.statusCode}.` } }); return;
       }
+      response = decodeStream(response);
       const type = String(response.headers['content-type'] || 'application/json');
+      const isSSE = type.split(';', 1)[0].trim().toLowerCase() === 'text/event-stream';
       // The transport's idle timeout remains active while the gateway streams.
-      if (type.includes('text/event-stream')) clearTimeout(timer);
-      if (req.method === 'GET' || stream || !type.includes('text/event-stream')) {
+      if (isSSE) clearTimeout(timer);
+      if (req.method === 'GET' || stream || !isSSE) {
         res.writeHead(response.statusCode, { 'content-type': type, 'cache-control': 'no-store' });
         await pipeline(response, res, { signal: controller.signal });
       } else {
-        let completed;
-        for await (const event of parseSSE(response)) {
-          if (event.type === 'error' || event.type === 'response.failed') throw new Error('The coding gateway stream failed.');
-          if (event.type === 'response.completed' || event.type === 'response.incomplete') completed = event.response;
-        }
-        if (!completed) throw new Error('The coding gateway stream ended without a completed response.');
-        reply(res, 200, completed);
+        const accumulator = new ResponsesAccumulator();
+        for await (const event of parseSSE(response)) accumulator.accept(event);
+        reply(res, response.statusCode, accumulator.finish());
       }
     } catch {
       counters.failures++;
@@ -171,7 +172,7 @@ async function ensureResponsesAdapter(directory = CONFIG_DIR) {
   // can close without deleting files needed by its detached helper.
   const runtimeDir = path.join(directory, 'responses-adapter-runtime');
   fs.mkdirSync(runtimeDir, { recursive: true });
-  for (const name of ['turn-guard.cjs', 'session-key.cjs', 'config.cjs', 'credentials.cjs', 'transport.cjs', 'responses-adapter.cjs']) {
+  for (const name of ['turn-guard.cjs', 'session-key.cjs', 'config.cjs', 'credentials.cjs', 'transport.cjs', 'system-proxy.cjs', 'relay.cjs', 'responses-adapter.cjs']) {
     fs.copyFileSync(path.join(__dirname, name), path.join(runtimeDir, name));
   }
   const child = spawn(process.execPath, [path.join(runtimeDir, 'responses-adapter.cjs'), directory], {

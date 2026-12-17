@@ -3,6 +3,10 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const { once } = require('node:events');
+const zlib = require('node:zlib');
+const { Readable } = require('node:stream');
+const { parseSSE } = require('../src/core/transport.cjs');
+const { ResponsesAccumulator } = require('../src/core/relay.cjs');
 const { startResponsesAdapter } = require('../src/core/responses-adapter.cjs');
 const { startRouter } = require('../src/core/router.cjs');
 
@@ -20,19 +24,22 @@ test('stream-only coding gateways support native non-streaming compaction and st
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks));
     requests++;
-    assert.equal(req.headers['user-agent'], 'opencode/2.5.1');
+    assert.equal(req.headers['user-agent'], undefined);
     assert.equal(req.headers.authorization, 'Bearer synthetic-provider-key');
     assert.equal(req.headers['x-goog-user-project'], undefined);
     assert.equal(body.stream, true);
     assert.equal(body.store, false);
     assert.equal(body.model, 'fixture-model');
-    const response = { status: 'completed', output: [
-      { type: 'message', content: [{ type: 'output_text', text: 'Gateway response' }] },
-      { type: 'function_call', call_id: 'native-tool', name: 'read_file', arguments: '{"Path":"fixture.txt"}' },
-    ], usage: { input_tokens: 4, output_tokens: 3, total_tokens: 7 } };
-    res.writeHead(200, { 'content-type': 'text/event-stream' });
-    res.end(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: 'Gateway response' })}\n\n` +
-      `data: ${JSON.stringify({ type: 'response.completed', response })}\n\n`);
+    const response = { status: 'completed', output: [], usage: { input_tokens: 4, output_tokens: 3, total_tokens: 7 } };
+    const events = [
+      { type: 'response.output_text.delta', output_index: 0, item_id: 'native-message', delta: 'Gateway response' },
+      { type: 'response.function_call_arguments.delta', output_index: 1, item_id: 'native-item', delta: '{"Path":' },
+      { type: 'response.function_call_arguments.done', output_index: 1, item_id: 'native-item',
+        name: 'read_file', call_id: 'native-tool', arguments: '{"Path":"fixture.txt"}' },
+      { type: 'response.completed', response },
+    ];
+    res.writeHead(200, { 'content-type': 'Text/Event-Stream ; Charset=UTF-8' });
+    res.end(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
   });
   const credentials = { apiKey: 'synthetic-provider-key', headers: { 'user-agent': 'opencode/2.5.1' } };
   const adapter = await startResponsesAdapter({ state: { upstreamBaseUrl: upstream, token: 'fixture-token', profileId: 'fixture' }, loadCredentials: () => credentials });
@@ -172,7 +179,10 @@ test('a cache pause is reported and briefly stops repeated upstream calls', asyn
     headers: { authorization: `Bearer ${credentials.apiKey}` }, body: '{}' });
   const first = await send();
   assert.equal(first.status, 429);
-  assert.equal((await first.json()).error.code, 'cache_paused');
+  const advice = (await first.json()).error;
+  assert.equal(advice.code, 'cache_paused');
+  assert.match(advice.message, /wait|usage|support/i);
+  assert.doesNotMatch(advice.message, /different.*key|rotat|bypass/i);
   const blocked = await send();
   assert.equal(blocked.status, 429);
   assert.equal((await blocked.json()).error.code, 'cache_paused');
@@ -181,10 +191,143 @@ test('a cache pause is reported and briefly stops repeated upstream calls', asyn
   assert.equal(last.cacheBlocked, 1);
   assert.equal(last.lastFailure.category, 'cache');
   credentials = { apiKey: 'second-key' };
-  const bypass = await send();
-  assert.equal(bypass.status, 429);
-  await bypass.text();
+  const refreshed = await send();
+  assert.equal(refreshed.status, 429);
+  await refreshed.text();
   assert.equal(upstreamCalls, 2);
   assert.equal(last.cachePauses, 2);
 });
 
+
+test('buffered sparse Responses preserve content-part snapshots and tool identity exactly like the streamed events', async t => {
+  const events = [
+    { type: 'response.output_text.delta', output_index: 0, item_id: 'message', content_index: 0, delta: 'Hello ' },
+    { type: 'response.content_part.done', output_index: 0, item_id: 'message', content_index: 0, part: { type: 'output_text', text: 'Hello world' } },
+    { type: 'response.content_part.done', output_index: 0, item_id: 'message', content_index: 1, part: { type: 'refusal', refusal: 'Not that.' } },
+    { type: 'response.function_call_arguments.delta', output_index: 1, item_id: 'tool', delta: '{"value":' },
+    { type: 'response.function_call_arguments.done', output_index: 1, item_id: 'tool', name: 'fixture', call_id: 'fixture-call', arguments: '{"value":42}' },
+    { type: 'response.completed', response: { id: 'fixture-response', status: 'completed', output: [], usage: { total_tokens: 9 } } },
+  ];
+  const text = events.map(event => `data: ${JSON.stringify(event)}\r\n\r\n`).join('');
+  const upstream = await fixture(t, (req, res) => {
+    req.resume();
+    res.writeHead(200, { 'content-type': ' Text/Event-Stream ; charset=utf-8' });
+    res.end(text);
+  });
+  const adapter = await startResponsesAdapter({ state: { upstreamBaseUrl: upstream, token: 'fixture' }, loadCredentials: () => ({}) });
+  t.after(adapter.close);
+  const send = stream => fetch(adapter.url + '/responses', { method: 'POST', body: JSON.stringify({ stream }) });
+  const buffered = await send(false);
+  assert.equal(buffered.status, 200);
+  const result = await buffered.json();
+  assert.equal(result.output[0].content[0].text, 'Hello world');
+  assert.equal(result.output[0].content[1].refusal, 'Not that.');
+  assert.equal(result.output[1].name, 'fixture');
+  assert.equal(result.output[1].call_id, 'fixture-call');
+  assert.equal(result.output[1].arguments, '{"value":42}');
+  assert.equal(result.usage.total_tokens, 9);
+  const streamed = await send(true);
+  assert.equal(streamed.status, 200);
+  const accumulator = new ResponsesAccumulator();
+  for await (const event of parseSSE(Readable.from([await streamed.text()]))) accumulator.accept(event);
+  assert.deepEqual(result, accumulator.finish());
+});
+
+test('buffered adapter failures and EOF never produce partial successful responses or retain raw provider errors', async t => {
+  let events;
+  let last;
+  const upstream = await fixture(t, (req, res) => {
+    req.resume();
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+  });
+  const adapter = await startResponsesAdapter({ state: { upstreamBaseUrl: upstream, token: 'fixture' }, loadCredentials: () => ({}),
+    onStatus: report => { last = report; } });
+  t.after(adapter.close);
+  const partial = { type: 'response.function_call_arguments.done', output_index: 0, item_id: 'tool', name: 'fixture', call_id: 'fixture-call', arguments: '{"value":"private-prompt"}' };
+  for (const tail of [
+    [],
+    [{ type: 'error', message: 'private-key private-prompt' }],
+    [{ type: 'response.failed', response: { error: { message: 'private-key' } } }],
+    [{ type: 'response.completed', response: { status: 'in_progress', output: [] } }],
+    [{ type: 'response.completed', response: { status: 'completed', error: { message: 'private-key' }, output: [] } }],
+    [{ type: 'response.function_call_arguments.done', output_index: 0, item_id: 'tool', name: 'changed', arguments: '{}' },
+      { type: 'response.completed', response: { status: 'completed', output: [] } }],
+  ]) {
+    events = [partial, ...tail];
+    const response = await fetch(adapter.url + '/responses', { method: 'POST', body: '{"stream":false}' });
+    assert.equal(response.status, 502);
+    const text = await response.text();
+    assert.ok(JSON.parse(text).error);
+    assert.doesNotMatch(text + JSON.stringify(last), /private-key|private-prompt|fixture-call|arguments/);
+  }
+  assert.equal(last.failures, 6);
+});
+
+test('adapter decodes compressed 2xx buffered SSE, streamed SSE and raw JSON before forwarding without stale encoding headers', async t => {
+  const events = [
+    { type: 'response.output_text.delta', delta: 'Compressed text' },
+    { type: 'response.completed', response: { status: 'completed', output: [] } },
+  ];
+  const text = events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('');
+  const json = '{"data":[{"id":"fixture"}]}';
+  let encoding;
+  const encode = { gzip: zlib.gzipSync, br: zlib.brotliCompressSync, deflate: zlib.deflateSync };
+  const upstream = await fixture(t, (req, res) => {
+    req.resume();
+    const models = req.url.endsWith('/models');
+    const bytes = encode[encoding](models ? json : text);
+    res.writeHead(201, { 'content-type': models ? 'application/json' : 'Text/Event-Stream ; charset=utf-8',
+      'content-encoding': encoding, 'content-length': bytes.length });
+    res.end(bytes);
+  });
+  const adapter = await startResponsesAdapter({ state: { upstreamBaseUrl: upstream, token: 'fixture' }, loadCredentials: () => ({}) });
+  t.after(adapter.close);
+  for (encoding of Object.keys(encode)) {
+    for (const stream of [false, true]) {
+      const response = await fetch(adapter.url + '/responses', { method: 'POST', body: JSON.stringify({ stream }) });
+      assert.equal(response.status, 201, encoding);
+      assert.equal(response.headers.get('content-encoding'), null);
+      assert.equal(response.headers.get('content-length'), null);
+      if (stream) assert.equal(await response.text(), text);
+      else assert.equal((await response.json()).output[0].content[0].text, 'Compressed text');
+    }
+    const response = await fetch(adapter.url + '/models');
+    assert.equal(response.status, 201);
+    assert.equal(response.headers.get('content-encoding'), null);
+    assert.equal(response.headers.get('content-length'), null);
+    assert.equal(await response.text(), json);
+  }
+});
+
+test('adapter rejects unsupported and corrupt provider encodings without forwarding compressed bytes or raw errors', async t => {
+  let encoding;
+  let last;
+  const upstream = await fixture(t, (req, res) => {
+    req.resume();
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'content-encoding': encoding });
+    res.end('private-key private-prompt');
+  });
+  const adapter = await startResponsesAdapter({ state: { upstreamBaseUrl: upstream, token: 'fixture' }, loadCredentials: () => ({}),
+    onStatus: report => { last = report; } });
+  t.after(adapter.close);
+  for (encoding of ['fixture-unsupported', 'gzip', 'br', 'deflate']) {
+    const response = await fetch(adapter.url + '/responses', { method: 'POST', body: '{}' });
+    assert.equal(response.status, 502, encoding);
+    assert.doesNotMatch(await response.text() + JSON.stringify(last), /private-key|private-prompt|Z_DATA_ERROR|EPROVIDERENCODING/);
+  }
+});
+
+test('adapter uses the exact parsed SSE MIME type rather than a substring match', async t => {
+  const json = '{"output":[]}';
+  const upstream = await fixture(t, (req, res) => {
+    req.resume();
+    res.writeHead(200, { 'content-type': 'application/json; note=text/event-stream' });
+    res.end(json);
+  });
+  const adapter = await startResponsesAdapter({ state: { upstreamBaseUrl: upstream, token: 'fixture' }, loadCredentials: () => ({}) });
+  t.after(adapter.close);
+  const response = await fetch(adapter.url + '/responses', { method: 'POST', body: '{}' });
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), json);
+});

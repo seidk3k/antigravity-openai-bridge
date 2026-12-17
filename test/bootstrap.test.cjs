@@ -14,6 +14,7 @@ function bootstrap(startRouter) {
     './core/config.cjs': { ConfigStore: class { resolvedModels() { throw new Error('Unreadable encrypted profile'); } }, CONFIG_DIR: '.', atomicWrite: () => {} },
     './core/credentials.cjs': { createCredentialStorage: () => ({}) },
     './core/router.cjs': { startRouter },
+    './core/relay-manager.cjs': { RelayManager: class { close() {} } },
     '../lsDefaults.js': defaults,
   };
   const context = { require: name => modules[name], module: { exports: {} }, process: { env: {}, pid: 1 }, console: { warn: text => logs.push(text) } };
