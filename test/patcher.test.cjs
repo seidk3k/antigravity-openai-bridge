@@ -135,7 +135,7 @@ test('restore refuses to overwrite external application modifications', async t 
   assert.equal(sha256(f.archive), changed);
 });
 
-for (const legacy of ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6']) test(`a ${legacy} installation prepares its update from a checksum-verified original backup`, async t => {
+for (const legacy of ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8']) test(`a ${legacy} installation prepares its update from a checksum-verified original backup`, async t => {
   const f = await fixture(t);
   const originalSha = sha256(f.archive);
   const legacyDirectory = path.join(f.install, 'resources', `openai-bridge-backup-${originalSha.slice(0, 16)}`);
@@ -169,4 +169,34 @@ for (const legacy of ['0.1.0', '0.1.3', '0.1.4', '0.1.5', '0.1.6']) test(`a ${le
   assert.equal(inspect(f.install).bridgeVersion, RUNTIME_VERSION);
   assert.equal(receipt.sourceSha256, originalSha);
   assert.throws(() => prepare(f.install, { stageRoot: path.join(f.root, 'stage') }), /current bridge runtime/);
+});
+
+for (const legacy of ['0.1.7','0.1.8']) test(`a ${legacy} installation upgrades atomically without removing the bridge first`, async t => {
+  const f=await fixture(t,'2.41.1');
+  const original=sha256(f.archive);
+  const backupDir=path.join(f.install,'resources',`openai-bridge-backup-${original.slice(0,16)}`);
+  fs.mkdirSync(backupDir);fs.copyFileSync(f.archive,path.join(backupDir,'app.asar'));
+  const {rewriteArchive}=require('../src/core/asar.cjs');
+  const ls=readEntry(parseArchive(f.archive),'dist/languageServer.js').toString().replace('async function startLanguageServer(port, csrf, options = {}) {',
+    `async function startLanguageServer(port, csrf, options = {}) {\n/* antigravity-openai-bridge:${legacy} */\nawait require('./openai-bridge/bootstrap.cjs').beforeStart();`);
+  const oldFile=path.join(f.root,'old.asar');rewriteArchive(f.archive,oldFile,{'dist/languageServer.js':ls});fs.copyFileSync(oldFile,f.archive);
+  const old=sha256(f.archive);
+  fs.writeFileSync(path.join(backupDir,'receipt.json'),JSON.stringify({schemaVersion:1,bridgeVersion:legacy,version:'2.41.1',installDir:f.install,sourceSha256:original,installedSha256:old}));
+  const plan=prepare(f.install,{stageRoot:path.join(f.root,'stage')});
+  assert.equal(plan.installedSourceSha256,old);
+  assert.throws(()=>apply(plan.directory,{runningCheck:()=>true}),/Antigravity is running/);
+  assert.equal(sha256(f.archive),old);
+  const receipt=apply(plan.directory,{runningCheck:()=>false});
+  assert.equal(receipt.previousInstalledSha256,old);assert.equal(sha256(f.archive),plan.stagedSha256);
+  assert.equal(sha256(path.join(backupDir,`previous-${old.slice(0,16)}.asar`)),old);
+  for(const name of ['relay.cjs','relay-manager.cjs','presets.cjs','transfer.cjs']) assert.ok(readEntry(parseArchive(f.archive),'dist/openai-bridge/core/'+name).equals(fs.readFileSync('src/core/'+name)));
+  restore(f.install,{runningCheck:()=>false});assert.equal(sha256(f.archive),original);
+});
+
+test('an update racing with application startup preserves the previous runtime and a usable recovery receipt', async t=>{
+  const f=await fixture(t);const plan=prepare(f.install,{stageRoot:path.join(f.root,'stage')});
+  const original=sha256(f.archive);let calls=0;
+  assert.throws(()=>apply(plan.directory,{runningCheck:()=>++calls>1}),/started during installation/);
+  assert.equal(sha256(f.archive),original);
+  assert.ok(fs.existsSync(path.join(f.install,'resources',`openai-bridge-backup-${original.slice(0,16)}`,'receipt.json')));
 });
