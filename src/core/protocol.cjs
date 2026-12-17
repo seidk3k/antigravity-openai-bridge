@@ -111,12 +111,12 @@ function contentParts(parts, supportsImages) {
     if (inline) {
       const mime = inline.mimeType || inline.mime_type || '';
       if (mime.startsWith('image/')) {
-        if (!supportsImages) throw new Error('This model is configured without image support. Enable images for a vision-capable model.');
+        if (!supportsImages) throw protocolError('EIMAGESDISABLED', 'This model is configured without image support. Enable images for a vision-capable model.');
         result.push({ type: 'image_url', image_url: { url: `data:${mime};base64,${inline.data}` } });
       } else if (/^(text\/|application\/json$)/.test(mime)) result.push({ type: 'text', text: Buffer.from(inline.data, 'base64').toString('utf8') });
-      else throw new Error(`Unsupported inline attachment type: ${mime}. Use Antigravity file tools to read it.`);
+      else throw protocolError('EATTACHMENTFORMAT', 'Unsupported inline attachment type. Use Antigravity file tools to read it.');
     }
-    if (part.fileData || part.file_data) throw new Error('Remote and local file references require Antigravity file tools. The bridge does not read files outside the agent tool flow.');
+    if (part.fileData || part.file_data) throw protocolError('EATTACHMENTFORMAT', 'Remote and local file references require Antigravity file tools. The bridge does not read files outside the agent tool flow.');
   }
   return result.every(p => p.type === 'text') ? result.map(p => p.text).join('\n') : result;
 }
@@ -129,7 +129,7 @@ function toChatRequest(body, model, stream) {
   if (instructions?.parts) messages.push({ role: 'system', content: instructions.parts.map(p => p.text || '').join('\n') });
   const tools = (body.tools || []).flatMap(group => (group.functionDeclarations || group.function_declarations || []).map(fn => {
     const alias = toolAlias(fn.name);
-    if (names.has(alias) && names.get(alias) !== fn.name) throw new Error('Tool name collision.');
+    if (names.has(alias) && names.get(alias) !== fn.name) throw protocolError('ETOOLNAMECOLLISION', 'Tool name collision.');
     names.set(alias, fn.name);
     return { type: 'function', function: { name: alias, description: fn.description || '',
       parameters: normalizeSchema(fn.parametersJsonSchema || fn.parameters || { type: 'object', properties: {} }) } };
@@ -151,7 +151,7 @@ function toChatRequest(body, model, stream) {
     for (const part of parts.filter(p => p.functionResponse)) {
       const fn = part.functionResponse;
       const match = pending.find(p => !p.resolved && (fn.id ? p.id === fn.id : p.name === fn.name));
-      if (!match) throw new Error('Tool result does not match a preceding tool call. Start a new conversation after switching providers.');
+      if (!match) throw protocolError('ETOOLHISTORY', 'Tool result does not match a preceding tool call. Start a new conversation after switching providers.');
       match.resolved = true;
       messages.push({ role: 'tool', tool_call_id: match.id, content: typeof fn.response === 'string' ? fn.response : JSON.stringify(fn.response ?? {}) });
       if (fn.parts?.length) {
@@ -171,11 +171,17 @@ function toChatRequest(body, model, stream) {
   if (tools.length) payload.tools = tools;
   const config = body.generationConfig || body.generation_config || {};
   const outputLimit = Math.min(config.maxOutputTokens || config.max_output_tokens || model.maxOutputTokens, model.maxOutputTokens);
-  const reasoning = /(^|\/)(o[134](?:-|$)|gpt-5)/i.test(model.model);
+  const reasoning = /(^|\/)(o[134](?:-|$)|gpt-(?:5|6)(?:[.-]|$))/i.test(model.model);
   const tokenParameter = model.tokenParameter === 'auto' || !model.tokenParameter ? (reasoning ? 'max_completion_tokens' : 'max_tokens') : model.tokenParameter;
   if (tokenParameter !== 'none') payload[tokenParameter] = outputLimit;
   if (model.reasoningEffort) payload.reasoning_effort = model.reasoningEffort;
-  if (!reasoning && !model.reasoningEffort && Number.isFinite(config.temperature)) payload.temperature = config.temperature;
+  // Blank optional fields mean provider defaults, not zero. Existing explicit
+  // reasoning settings remain intact; auto mode only avoids conflicting
+  // sampling parameters on known thinking families. Manual mode is deliberate.
+  const samplingAllowed = model.parameterMode === 'manual' || (!reasoning && !model.reasoningEffort);
+  const temperature = model.temperature ?? config.temperature;
+  if (samplingAllowed && temperature !== '' && temperature !== null && Number.isFinite(temperature)) payload.temperature = temperature;
+  if (samplingAllowed && model.topP !== '' && model.topP !== null && Number.isFinite(model.topP)) payload.top_p = model.topP;
   const mode = body.toolConfig?.functionCallingConfig;
   if (tools.length && mode?.mode === 'NONE') payload.tool_choice = 'none';
   else if (tools.length && mode?.mode === 'ANY') {
@@ -210,6 +216,7 @@ function toResponsesRequest(chat) {
   if (chat.max_tokens || chat.max_completion_tokens) result.max_output_tokens = chat.max_tokens || chat.max_completion_tokens;
   if (chat.reasoning_effort) result.reasoning = { effort: chat.reasoning_effort };
   if (chat.temperature !== undefined) result.temperature = chat.temperature;
+  if (chat.top_p !== undefined) result.top_p = chat.top_p;
   if (chat.tool_choice) result.tool_choice = typeof chat.tool_choice === 'object' ? { type: 'function', name: chat.tool_choice.function.name } : chat.tool_choice;
   if (chat.response_format) {
     const format = chat.response_format;
@@ -218,14 +225,21 @@ function toResponsesRequest(chat) {
   return result;
 }
 
+// Stable codes are diagnostic categories only. Never log an upstream payload,
+// raw parser error, tool name, arguments, model ID, or request URL.
+function protocolError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
+
 function functionPart(call, names) {
+  if (!call || typeof call !== 'object' || Array.isArray(call)) throw protocolError('EPROVIDERFORMAT', 'Provider returned an invalid function call.');
   const fn = call.function || call;
   const name = names.get(fn.name);
-  if (!name) throw new Error('Provider returned a tool that was not declared in this request.');
+  if (!name) throw protocolError('EUNDECLAREDPROVIDERTOOL', 'Provider returned a tool that was not declared in this request.');
   let args;
   try { args = typeof fn.arguments === 'string' ? JSON.parse(fn.arguments || '{}') : (fn.arguments || {}); }
-  catch { throw new Error('Provider returned invalid JSON tool arguments.'); }
-  if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Tool arguments must be a JSON object.');
+  catch { throw protocolError('EINVALIDTOOLARGUMENTS', 'Provider returned invalid JSON tool arguments.'); }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) throw protocolError('EINVALIDTOOLARGUMENTS', 'Tool arguments must be a JSON object.');
   return { functionCall: { name, args, id: call.call_id || call.id || `call_${crypto.randomBytes(12).toString('hex')}` } };
 }
 
@@ -235,7 +249,7 @@ function nativeResponse(parts, finishReason, usage) {
   if (usage) response.usageMetadata = {
     promptTokenCount: usage.prompt_tokens ?? usage.input_tokens ?? 0,
     candidatesTokenCount: usage.completion_tokens ?? usage.output_tokens ?? 0,
-    totalTokenCount: usage.total_tokens ?? ((usage.input_tokens || 0) + (usage.output_tokens || 0)),
+    totalTokenCount: usage.total_tokens ?? ((usage.prompt_tokens ?? usage.input_tokens ?? 0) + (usage.completion_tokens ?? usage.output_tokens ?? 0)),
   };
   return response;
 }
@@ -243,79 +257,243 @@ function nativeResponse(parts, finishReason, usage) {
 const finish = reason => reason === 'length' ? 'MAX_TOKENS' : reason === 'content_filter' ? 'SAFETY' : 'STOP';
 
 function fromChatResponse(data, names) {
+  if (!data || typeof data !== 'object' || !Array.isArray(data.choices)) throw protocolError('EPROVIDERFORMAT', 'Provider did not return a Chat Completions message.');
   const choice = data.choices?.[0];
-  if (!choice?.message) throw new Error('Provider did not return a Chat Completions message.');
+  if (!choice?.message) throw protocolError('EPROVIDERFORMAT', 'Provider did not return a Chat Completions message.');
   const parts = [];
   const msg = choice.message;
+  if (typeof msg !== 'object' || Array.isArray(msg) || (msg.tool_calls !== undefined && !Array.isArray(msg.tool_calls))) throw protocolError('EPROVIDERFORMAT', 'Provider returned an invalid Chat Completions message.');
   if (msg.reasoning_content || msg.reasoning) parts.push({ text: msg.reasoning_content || msg.reasoning, thought: true });
   if (typeof msg.content === 'string' && msg.content) parts.push({ text: msg.content });
   if (msg.refusal) parts.push({ text: msg.refusal });
-  for (const call of msg.tool_calls || []) parts.push(functionPart(call, names));
+  for (const call of msg.tool_calls || []) {
+    if (choice.finish_reason === 'length' || choice.finish_reason === 'content_filter') throw protocolError('EINCOMPLETETOOLCALL', 'Provider returned an incomplete function call.');
+    if (typeof call.function?.arguments !== 'string' || !call.function.arguments.trim()) throw protocolError('EINCOMPLETETOOLCALL', 'Provider returned incomplete tool arguments.');
+    parts.push(functionPart(call, names));
+  }
+  if (finish(choice.finish_reason) !== 'SAFETY') assertVisibleOutput(parts);
   return nativeResponse(parts, finish(choice.finish_reason), data.usage);
 }
 
-function fromResponsesResponse(data, names) {
-  if (data.error || data.status === 'failed') throw new Error('Responses API reported a failed response.');
+const MAX_STREAM_VALUE = 8 * 1024 * 1024;
+
+const hasVisiblePart = parts => parts.some(p => p.functionCall || (!p.thought && typeof p.text === 'string' && p.text.trim()));
+
+function assertVisibleOutput(parts, alreadyVisible = false) {
+  if (!alreadyVisible && !hasVisiblePart(parts)) {
+    const error = new Error('Provider returned no visible text or tool calls (empty or reasoning-only response).');
+    error.code = 'EEMPTYPROVIDEROUTPUT';
+    throw error;
+  }
+}
+
+function responseParts(data, names) {
+  if (!data || typeof data !== 'object' || Array.isArray(data) || (data.output !== undefined && !Array.isArray(data.output))) throw protocolError('EPROVIDERFORMAT', 'Provider returned an invalid Responses output.');
+  if (data.error || data.status === 'failed') throw protocolError('EPROVIDERFAILED', 'Responses API reported a failed response.');
+  if (data.status && !['completed', 'incomplete'].includes(data.status)) throw protocolError('EPROVIDERNOTTERMINAL', 'Responses API did not return a terminal response.');
   const parts = [];
   for (const item of data.output || []) {
-    if (item.type === 'function_call') parts.push(functionPart(item, names));
+    if (item.type === 'function_call') {
+      if (item.status && item.status !== 'completed') throw protocolError('EINCOMPLETETOOLCALL', 'Provider returned an incomplete function call.');
+      if (typeof item.arguments !== 'string' || !item.arguments.trim()) throw protocolError('EINCOMPLETETOOLCALL', 'Provider returned incomplete tool arguments.');
+      parts.push(functionPart(item, names));
+    }
     if (item.type === 'message') for (const p of item.content || []) {
-      if (p.type === 'output_text') parts.push({ text: p.text });
-      if (p.type === 'refusal') parts.push({ text: p.refusal });
+      if (p.type === 'output_text') parts.push({ text: p.text || '' });
+      if (p.type === 'refusal') parts.push({ text: p.refusal || '' });
     }
   }
-  return nativeResponse(parts, data.status === 'incomplete' ? 'MAX_TOKENS' : 'STOP', data.usage);
+  return parts;
+}
+
+function responsesFinish(data) {
+  if (data.status !== 'incomplete') return 'STOP';
+  return data.incomplete_details?.reason === 'content_filter' ? 'SAFETY' : 'MAX_TOKENS';
+}
+
+function fromResponsesResponse(data, names) {
+  const parts = responseParts(data, names);
+  if (responsesFinish(data) !== 'SAFETY') assertVisibleOutput(parts);
+  return nativeResponse(parts, responsesFinish(data), data.usage);
 }
 
 class StreamTranslator {
-  constructor(mode, names) { this.mode = mode; this.names = names; this.calls = new Map(); this.finished = false; this.sawContent = false; }
+  constructor(mode, names) {
+    this.mode = mode;
+    this.names = names;
+    this.calls = new Map();
+    this.finished = false;
+    this.sawVisible = false;
+    this.items = new Map();
+    this.itemIds = new Map();
+    this.itemIndexes = new Map();
+    this.texts = new Map();
+    this.nextItemKey = 0;
+  }
+
+  responseItem(data, item = {}) {
+    const id = item.id || data.item_id;
+    const index = Number.isInteger(data.output_index) ? data.output_index : undefined;
+    let key = id ? this.itemIds.get(id) : undefined;
+    if (key === undefined && index !== undefined) key = this.itemIndexes.get(index);
+    if (key === undefined) key = `item-${this.nextItemKey++}`;
+    const record = this.items.get(key) || { key, item: {} };
+    if (id) this.itemIds.set(id, key);
+    if (index !== undefined) { this.itemIndexes.set(index, key); record.index = index; }
+    for (const field of ['type', 'name', 'call_id']) {
+      if (item[field] === undefined) continue;
+      if (typeof item[field] !== 'string' || !item[field].trim() || item[field].length > 256) throw protocolError('EPROVIDERFORMAT', 'Provider returned invalid output item identity.');
+      if (record.item[field] !== undefined && record.item[field] !== item[field]) throw protocolError('EPROVIDERIDENTITY', 'Provider changed output item identity during the stream.');
+    }
+    record.item = { ...record.item, ...item, ...(id ? { id } : {}) };
+    this.items.set(key, record);
+    return record;
+  }
+
+  textKey(data, kind = 'text') {
+    const record = this.responseItem(data.item_id || Number.isInteger(data.output_index) ? data : { ...data, output_index: 0 });
+    return `${record.key}:${data.content_index ?? 0}:${kind}`;
+  }
+
+  emitText(outputs, text, thought = false) {
+    if (typeof text !== 'string' || !text) return;
+    if (!thought && text.trim()) this.sawVisible = true;
+    outputs.push(nativeResponse([{ text, ...(thought ? { thought: true } : {}) }]));
+  }
+
+  responseText(outputs, data, text, snapshot = false, kind = 'text') {
+    if (typeof text !== 'string') return;
+    const key = this.textKey(data, kind);
+    const previous = this.texts.get(key) || '';
+    const complete = snapshot ? text : previous + text;
+    if (complete.length > MAX_STREAM_VALUE) throw protocolError('EPROVIDERLIMIT', 'Stream text exceeds the bridge limit.');
+    if (snapshot && !complete.startsWith(previous)) throw protocolError('EPROVIDERTEXTMISMATCH', 'Provider changed text already emitted in the stream.');
+    this.texts.set(key, complete);
+    this.emitText(outputs, complete.slice(previous.length));
+  }
+
+  responseSnapshotText(outputs, data, item) {
+    if (item.type !== 'message') return;
+    for (const [content_index, part] of (item.content || []).entries()) {
+      const target = { ...data, item_id: item.id || data.item_id, content_index };
+      if (part.type === 'output_text') this.responseText(outputs, target, part.text, true);
+      else if (part.type === 'refusal') this.responseText(outputs, target, part.refusal, true, 'refusal');
+    }
+  }
+
+  acceptResponses(data) {
+    if (data.type === 'error' || data.type === 'response.failed') throw protocolError('EPROVIDERFAILED', 'Responses API stream failed.');
+    const outputs = [];
+    if (data.type === 'response.output_text.delta') this.responseText(outputs, data, data.delta);
+    else if (data.type === 'response.refusal.delta') this.responseText(outputs, data, data.delta, false, 'refusal');
+    else if (data.type === 'response.output_text.done') this.responseText(outputs, data, data.text, true);
+    else if (data.type === 'response.refusal.done') this.responseText(outputs, data, data.refusal, true, 'refusal');
+    else if (data.type === 'response.content_part.done') {
+      if (!data.part || typeof data.part !== 'object') throw protocolError('EPROVIDERFORMAT', 'Responses stream returned an invalid content part.');
+      if (data.part.type === 'output_text') this.responseText(outputs, data, data.part.text, true);
+      else if (data.part.type === 'refusal') this.responseText(outputs, data, data.part.refusal, true, 'refusal');
+    }
+    else if (data.type === 'response.output_item.added' || data.type === 'response.output_item.done') {
+      if (!data.item || typeof data.item !== 'object') throw protocolError('EPROVIDERFORMAT', 'Responses stream returned an invalid output item.');
+      const record = this.responseItem(data, data.item);
+      record.done = data.type === 'response.output_item.done';
+      if (record.done && (!record.item.status || record.item.status === 'in_progress')) record.item.status = 'completed';
+      if (record.item.type === 'function_call' && typeof record.item.arguments === 'string' && record.item.arguments.length > MAX_STREAM_VALUE) throw protocolError('EPROVIDERLIMIT', 'Tool arguments exceed the bridge limit.');
+      if (record.done) this.responseSnapshotText(outputs, data, record.item);
+    } else if (data.type === 'response.function_call_arguments.delta' || data.type === 'response.function_call_arguments.done') {
+      const record = this.responseItem(data, { type: 'function_call',
+        ...(data.name !== undefined ? { name: data.name } : {}),
+        ...(data.call_id !== undefined ? { call_id: data.call_id } : {}),
+      });
+      const args = data.type.endsWith('.delta') ? (record.item.arguments || '') + (data.delta || '') : data.arguments;
+      if (typeof args !== 'string' || args.length > MAX_STREAM_VALUE) throw protocolError('EPROVIDERLIMIT', 'Invalid or oversized streamed tool arguments.');
+      record.item.arguments = args;
+      if (data.type.endsWith('.done')) {
+        record.argumentsDone = true;
+        if (!record.item.status || record.item.status === 'in_progress') record.item.status = 'completed';
+      }
+    } else if (data.type === 'response.completed' || data.type === 'response.incomplete') {
+      const response = data.response;
+      if (!response || typeof response !== 'object' || Array.isArray(response) || (response.output !== undefined && !Array.isArray(response.output))) throw protocolError('EPROVIDERFORMAT', 'Provider returned an invalid Responses output.');
+      if (response.error || response.status === 'failed') throw protocolError('EPROVIDERFAILED', 'Responses API reported a failed response.');
+      if (response.status && !['completed', 'incomplete'].includes(response.status)) throw protocolError('EPROVIDERNOTTERMINAL', 'Responses API did not return a terminal response.');
+      // A few compatible gateways send completed.output=[] but have already
+      // sent full output_item/arguments events. Preserve those items until the
+      // WHOLE response completes: never execute a tool early or retry a turn.
+      for (const [output_index, item] of (response.output || []).entries()) {
+        this.responseItem({ output_index }, {
+          ...item,
+          ...(item.type === 'function_call' && response.status !== 'incomplete' && data.type === 'response.completed' && !item.status ? { status: 'completed' } : {}),
+        });
+      }
+      const records = [...this.items.values()].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+      const calls = [];
+      const callIds = new Set();
+      const completed = response.status !== 'incomplete' && data.type !== 'response.incomplete';
+      for (const record of records) {
+        const item = record.item;
+        this.responseSnapshotText(outputs, {
+          ...(record.index !== undefined ? { output_index: record.index } : {}),
+          ...(item.id ? { item_id: item.id } : {}),
+        }, item);
+        if (item.type !== 'function_call') continue;
+        if (!completed && !record.done && !record.argumentsDone) throw protocolError('EINCOMPLETETOOLCALL', 'Provider returned an incomplete function call.');
+        if (item.status && item.status !== 'completed') throw protocolError('EINCOMPLETETOOLCALL', 'Provider returned an incomplete function call.');
+        if (typeof item.arguments !== 'string' || !item.arguments.trim()) throw protocolError('EINCOMPLETETOOLCALL', 'Provider returned incomplete tool arguments.');
+        const part = functionPart(item, this.names);
+        const id = item.call_id || item.id;
+        if (id && callIds.has(id)) throw protocolError('EDUPLICATETOOLCALL', 'Provider returned duplicate function call IDs.');
+        if (id) callIds.add(id);
+        calls.push(part);
+      }
+      const finishReason = responsesFinish({ ...response, status: completed ? 'completed' : 'incomplete' });
+      if (finishReason !== 'SAFETY') assertVisibleOutput(calls, this.sawVisible);
+      outputs.push(nativeResponse(calls, finishReason, response.usage));
+      this.finished = true;
+    }
+    return outputs;
+  }
 
   accept(data) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw protocolError('EPROVIDERFORMAT', 'Provider stream returned an invalid event.');
+    if ((this.mode === 'responses' && Array.isArray(data.choices)) ||
+        (this.mode !== 'responses' && typeof data.type === 'string' && data.type.startsWith('response.'))) throw protocolError('EPROVIDERFORMAT', 'Provider stream did not match the selected API format.');
     if (this.finished) {
       if (this.mode === 'chat' && data.usage) return [nativeResponse([], undefined, data.usage)];
       return [];
     }
+    if (this.mode === 'responses') return this.acceptResponses(data);
+    if (data.error) throw protocolError('EPROVIDERFAILED', 'Chat Completions stream reported an error.');
     const outputs = [];
-    const emitText = (text, thought = false) => {
-      if (text) { outputs.push(nativeResponse([{ text, ...(thought ? { thought: true } : {}) }])); this.sawContent = true; }
-    };
-    if (this.mode === 'responses') {
-      if (data.type === 'error' || data.type === 'response.failed') throw new Error('Responses API stream failed.');
-      if (data.type === 'response.output_text.delta') emitText(data.delta);
-      if (data.type === 'response.refusal.delta') emitText(data.delta);
-      if (data.type === 'response.completed' || data.type === 'response.incomplete') {
-        const final = fromResponsesResponse(data.response, this.names);
-        // Text arrived as deltas; completed output supplies complete tool arguments.
-        final.candidates[0].content.parts = final.candidates[0].content.parts.filter(p => p.functionCall || !this.sawContent);
-        outputs.push(final);
-        this.finished = true;
-      }
-      return outputs;
-    }
-    if (data.error) throw new Error('Chat Completions stream reported an error.');
     const choice = data.choices?.[0];
     if (!choice) return data.usage ? [nativeResponse([], undefined, data.usage)] : [];
     const delta = choice.delta || {};
-    emitText(delta.reasoning_content || delta.reasoning, true);
-    emitText(delta.content);
-    emitText(delta.refusal);
+    this.emitText(outputs, delta.reasoning_content || delta.reasoning, true);
+    this.emitText(outputs, delta.content);
+    this.emitText(outputs, delta.refusal);
     for (const call of delta.tool_calls || []) {
       const previous = this.calls.get(call.index ?? 0) || { id: '', function: { name: '', arguments: '' } };
       if (call.id) previous.id = call.id;
       previous.function.name += call.function?.name || '';
       previous.function.arguments += call.function?.arguments || '';
-      if (previous.function.arguments.length > 8 * 1024 * 1024) throw new Error('Tool arguments exceed the bridge limit.');
+      if (previous.function.arguments.length > MAX_STREAM_VALUE) throw protocolError('EPROVIDERLIMIT', 'Tool arguments exceed the bridge limit.');
       this.calls.set(call.index ?? 0, previous);
     }
     if (choice.finish_reason) {
-      outputs.push(nativeResponse([...this.calls.values()].map(call => functionPart(call, this.names)), finish(choice.finish_reason), data.usage));
+      const calls = [...this.calls.values()].map(call => {
+        if (choice.finish_reason === 'length' || choice.finish_reason === 'content_filter') throw protocolError('EINCOMPLETETOOLCALL', 'Provider returned an incomplete function call.');
+        if (!call.function.arguments.trim()) throw protocolError('EINCOMPLETETOOLCALL', 'Provider returned incomplete tool arguments.');
+        return functionPart(call, this.names);
+      });
+      if (finish(choice.finish_reason) !== 'SAFETY') assertVisibleOutput(calls, this.sawVisible);
+      outputs.push(nativeResponse(calls, finish(choice.finish_reason), data.usage));
       this.finished = true;
     }
     return outputs;
   }
 
   end() {
-    if (!this.finished) throw new Error('Provider stream ended before its completion event.');
+    if (!this.finished) throw protocolError('EPROVIDERTRUNCATED', 'Provider stream ended before its completion event.');
   }
 }
 

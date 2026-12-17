@@ -31,7 +31,7 @@ test('native model listing and custom generation isolate Google authorization an
     assert.equal(req.headers.authorization, 'Bearer provider-secret');
     assert.equal(req.headers['x-goog-user-project'], undefined);
     assert.equal(req.headers['x-custom'], 'provider-header');
-    assert.equal(req.headers['user-agent'], 'opencode/2.5.1');
+    assert.equal(req.headers['user-agent'], undefined);
     providerBody = await read(req);
     const data = JSON.parse(providerBody);
     assert.equal(data.model, 'upstream-model');
@@ -239,7 +239,8 @@ test('Google account metadata failures are explained separately from provider fa
   const provider = await fetch(`${router.cloudUrl}/v1internal:generateContent`, { method: 'POST', body: JSON.stringify(nativeBody('bridge-x')) });
   assert.equal(provider.status, 502);
   const providerBody = await provider.json();
-  assert.match(providerBody.error.message, /Bridge request failed\. Check the provider settings/);
+  assert.match(providerBody.error.message, /The provider connection failed or closed early/);
+  assert.equal(providerBody.error.reason, 'EPROVIDERNETWORK');
 });
 
 test('a stalled event stream still times out and closes the provider connection', async t => {
@@ -255,6 +256,147 @@ test('a stalled event stream still times out and closes the provider connection'
   const response = await fetch(`${router.cloudUrl}/v1internal:streamGenerateContent`, { method: 'POST',
     body: JSON.stringify(nativeBody('bridge-stall')), signal: guard });
   assert.equal(response.status, 200);
-  await assert.rejects(response.text());
+  const events=(await response.text()).split('\n').filter(l=>l.startsWith('data:')).map(l=>JSON.parse(l.slice(5)));
+  assert.equal(events[0].response.candidates[0].content.parts[0].text, 'started');
+  assert.equal(events.at(-1).error.code, 502);
+  assert.equal(events.some(e=>e.response?.candidates?.[0]?.finishReason==='STOP'), false);
   assert.equal(guard.aborted, false);
+});
+
+test('Responses sparse completion delivers preamble plus native tools and accepts their next-turn result', async t => {
+  const requests=[];
+  const provider=await server(t,async(req,res)=>{
+    const payload=JSON.parse(await read(req));requests.push(payload);
+    res.writeHead(200,{'content-type':'text/event-stream'});
+    const events=requests.length===1 ? [
+      {type:'response.output_text.delta',item_id:'m1',output_index:0,content_index:0,delta:'Checking now.'},
+      {type:'response.output_item.added',output_index:1,item:{id:'fc1',type:'function_call',name:'read',call_id:'call1',arguments:'',status:'in_progress'}},
+      {type:'response.function_call_arguments.delta',item_id:'fc1',output_index:1,delta:'{"path":"a.txt"}'},
+      {type:'response.function_call_arguments.done',item_id:'fc1',output_index:1,arguments:'{"path":"a.txt"}'},
+      {type:'response.completed',response:{status:'completed',output:[],usage:{input_tokens:2,output_tokens:3}}},
+    ] : [
+      {type:'response.output_text.delta',item_id:'m2',output_index:0,delta:'The result is 42.'},
+      {type:'response.completed',response:{status:'completed',output:[],usage:{input_tokens:3,output_tokens:4}}},
+    ];
+    for(const event of events) res.write(`data: ${JSON.stringify(event)}\n\n`);
+    res.end('data: [DONE]\n\n');
+  });
+  const model={id:'sparse',slot:400,model:'m',baseUrl:`${provider}/v1`,apiMode:'responses',apiKey:'',headers:{},maxOutputTokens:8192};
+  const router=await startRouter({loadModels:()=>[model]}); t.after(router.close);
+  const decl={tools:[{functionDeclarations:[{name:'read',parameters:{type:'OBJECT',properties:{path:{type:'STRING'}}}}]}]};
+  const firstRequest={model:'bridge-sparse',request:{...decl,contents:[{role:'user',parts:[{text:'Read the file.'}]}]}};
+  const first=await fetch(`${router.cloudUrl}/v1internal:streamGenerateContent?alt=sse`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(firstRequest)}).then(r=>r.text());
+  const mapped=first.split('\n').filter(l=>l.startsWith('data:')).map(l=>JSON.parse(l.slice(5)));
+  const parts=mapped.flatMap(x=>x.response.candidates[0].content.parts);
+  assert.equal(parts.find(p=>p.text)?.text,'Checking now.');
+  assert.deepEqual(parts.find(p=>p.functionCall).functionCall,{name:'read',args:{path:'a.txt'},id:'call1'});
+  const nextRequest={model:'bridge-sparse',request:{...decl,contents:[...firstRequest.request.contents,{role:'model',parts},{role:'user',parts:[{functionResponse:{name:'read',id:'call1',response:{text:'42'}}}]}]}};
+  const next=await fetch(`${router.cloudUrl}/v1internal:streamGenerateContent?alt=sse`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(nextRequest)}).then(r=>r.text());
+  assert.ok(next.includes('The result is 42.'));
+  assert.ok(requests[1].input.some(x=>x.type==='function_call_output' && x.call_id==='call1'));
+  assert.equal(requests.length,2);
+});
+
+test('reasoning-only provider output yields an explicit error with no fabricated text, tool, or retry', async t => {
+  let calls=0;
+  const provider=await server(t,async(req,res)=>{
+    calls++;await read(req);
+    res.writeHead(200,{'content-type':'text/event-stream'});
+    res.end(`data: ${JSON.stringify({type:'response.completed',response:{status:'completed',output:[{type:'reasoning',summary:[]}],usage:{input_tokens:10,output_tokens:188}}})}\n\n`);
+  });
+  const model={id:'empty',slot:400,model:'m',baseUrl:`${provider}/v1`,apiMode:'responses',apiKey:'',headers:{},maxOutputTokens:8192};
+  const diagnostics=[];
+  const router=await startRouter({loadModels:()=>[model],onDiagnostic:s=>diagnostics.push(s)});t.after(router.close);
+  const text=await fetch(`${router.cloudUrl}/v1internal:streamGenerateContent?alt=sse`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(nativeBody('bridge-empty'))}).then(r=>r.text());
+  const event=JSON.parse(text.split('\n').find(l=>l.startsWith('data:')).slice(5));
+  assert.equal(event.error.code,502);assert.match(event.error.message,/no visible text or tool calls/i);
+  assert.equal(event.response,undefined);assert.equal(calls,1);
+  assert.match(diagnostics[0],/empty or reasoning-only/i);
+});
+
+test('legacy client-impersonation settings are never used to pass a provider access gate',()=>{
+  const {providerHeaders}=require('../src/core/router.cjs');
+  const h=providerHeaders({apiKey:'own-key',spoofOpenCode:true,headers:{'User-Agent':'opencode/2.5.1','x-normal':'value'}},Buffer.alloc(0));
+  assert.equal(h['user-agent'],undefined);assert.equal(h['x-normal'],'value');assert.equal(h.authorization,'Bearer own-key');
+});
+
+
+test('safe provider failure projection uses only allowlisted reason and phase values', () => {
+  const { providerFailure } = require('../src/core/router.cjs');
+  const projected = providerFailure({ code: 'EVIL_SECRET_https://private.invalid/token', message: 'Bearer private-secret', bridgePhase: 'private-phase' });
+  assert.equal(projected.reason, 'EPROVIDERUNKNOWN');
+  assert.doesNotMatch(projected.message, /EVIL|private|Bearer|https:/);
+  assert.match(projected.message, /phase=routing/);
+  const known = providerFailure({ code: 'EINVALIDTOOLARGUMENTS', message: 'private-secret', bridgePhase: 'stream' });
+  assert.equal(known.reason, 'EINVALIDTOOLARGUMENTS'); assert.match(known.message, /phase=stream/);
+  assert.doesNotMatch(known.message, /private-secret/);
+});
+
+test('mixed-case SSE MIME with BOM and CR framing reaches native text without replay', async t => {
+  let calls = 0;
+  const upstream = await server(t, async (req, res) => {
+    calls++; await read(req);
+    res.writeHead(200, { 'content-type': 'Text/Event-Stream; charset=UTF-8' });
+    res.end('\uFEFFdata: {"choices":[{"delta":{"content":"Valid framed answer"}}]}\r\rdata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\r\rdata: [DONE]\r\r');
+  });
+  const router = await startRouter({ loadModels: () => [{ id: 'framing', model: 'm', baseUrl: `${upstream}/v1`, apiMode: 'chat', maxOutputTokens: 8192 }] }); t.after(router.close);
+  const response = await fetch(`${router.cloudUrl}/v1internal:streamGenerateContent`, { method: 'POST', body: JSON.stringify(nativeBody('bridge-framing')) });
+  const text = await response.text();
+  assert.match(text, /Valid framed answer/); assert.match(text, /STOP/); assert.doesNotMatch(text, /"error"/); assert.equal(calls, 1);
+});
+
+test('malformed upstream SSE reports its safe cause without payload or fabricated STOP', async t => {
+  let calls = 0;
+  const diagnostics = [];
+  const upstream = await server(t, async (req, res) => {
+    calls++; await read(req); res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end('data: {"private-key":not-json}\n\n');
+  });
+  const router = await startRouter({ loadModels: () => [{ id: 'malformed', model: 'm', baseUrl: `${upstream}/v1`, apiMode: 'chat', maxOutputTokens: 8192 }], onDiagnostic: message => diagnostics.push(message) }); t.after(router.close);
+  const text = await fetch(`${router.cloudUrl}/v1internal:streamGenerateContent`, { method: 'POST', body: JSON.stringify(nativeBody('bridge-malformed')) }).then(r => r.text());
+  assert.match(text, /EINVALIDPROVIDERJSON/); assert.doesNotMatch(text, /private-key|not-json|STOP/);
+  assert.match(diagnostics[0], /phase=stream/); assert.doesNotMatch(diagnostics[0], /private-key/); assert.equal(calls, 1);
+});
+
+test('HTTP access and quota denials produce status-only diagnostics and no retry', async t => {
+  for (const status of [401, 403, 429]) {
+    let calls = 0; const diagnostics = [];
+    const upstream = await server(t, async (req, res) => { calls++; await read(req); send(res, { error: { message: 'private-denial-detail' } }, status); });
+    const router = await startRouter({ loadModels: () => [{ id: 'denied', model: 'm', baseUrl: `${upstream}/v1`, apiMode: 'chat', maxOutputTokens: 8192 }], onDiagnostic: message => diagnostics.push(message) }); t.after(router.close);
+    const response = await fetch(`${router.cloudUrl}/v1internal:streamGenerateContent`, { method: 'POST', body: JSON.stringify(nativeBody('bridge-denied')) });
+    assert.equal(response.status, status); assert.equal(calls, 1); assert.match(diagnostics[0], new RegExp(`HTTP ${status}`));
+    assert.doesNotMatch(diagnostics[0], /private|http:\/\//); assert.doesNotMatch(await response.text(), /private-denial-detail/);
+  }
+});
+
+
+test('compressed provider JSON and SSE decode incrementally with native output intact', async t => {
+  const zlib = require('node:zlib');
+  for (const [encoding, compress] of [['gzip', zlib.gzipSync], ['br', zlib.brotliCompressSync], ['deflate', zlib.deflateSync]]) {
+    for (const stream of [true, false]) {
+      const upstream = await server(t, async (req, res) => {
+        await read(req);
+        const text = stream ? 'data: {"choices":[{"delta":{"content":"Decoded answer"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+          : JSON.stringify({ choices: [{ message: { content: 'Decoded answer' }, finish_reason: 'stop' }] });
+        const compressed = compress(Buffer.from(text));
+        res.writeHead(200, { 'content-type': stream ? 'TEXT/EVENT-STREAM; charset=UTF-8' : 'application/json', 'content-encoding': encoding, 'content-length': String(compressed.length) });
+        for (const byte of compressed) res.write(Buffer.from([byte]));
+        res.end();
+      });
+      const router = await startRouter({ loadModels: () => [{ id: 'encoded', model: 'm', baseUrl: `${upstream}/v1`, apiMode: 'chat', maxOutputTokens: 8192 }] }); t.after(router.close);
+      const text = await fetch(`${router.cloudUrl}/v1internal:${stream ? 'streamGenerateContent' : 'generateContent'}`, { method: 'POST', body: JSON.stringify(nativeBody('bridge-encoded')) }).then(r => r.text());
+      assert.match(text, /Decoded answer/); assert.match(text, /STOP/); assert.doesNotMatch(text, /"error"/);
+    }
+  }
+});
+
+test('invalid and unknown provider content encodings fail explicitly without replay', async t => {
+  for (const encoding of ['gzip', 'unknown', '__proto__']) {
+    let calls = 0;
+    const upstream = await server(t, async (req, res) => { calls++; await read(req); res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': encoding }); res.end('private-invalid-compression'); });
+    const router = await startRouter({ loadModels: () => [{ id: 'badencoding', model: 'm', baseUrl: `${upstream}/v1`, apiMode: 'chat', maxOutputTokens: 8192 }] }); t.after(router.close);
+    const response = await fetch(`${router.cloudUrl}/v1internal:generateContent`, { method: 'POST', body: JSON.stringify(nativeBody('bridge-badencoding')) });
+    assert.equal(response.status, 502); const body = await response.json();
+    assert.equal(body.error.reason, 'EPROVIDERENCODING'); assert.doesNotMatch(body.error.message, /private-invalid/); assert.equal(calls, 1);
+  }
 });

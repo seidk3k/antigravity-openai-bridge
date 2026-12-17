@@ -149,3 +149,216 @@ test('Responses stream emits text once and tools only from a completed response'
   assert.equal(final.usageMetadata.totalTokenCount, 7);
   translator.end();
 });
+
+// Compatibility fixtures: no network, no tools executed.
+test('Responses preserves tool items when completion omits the output array', () => {
+  const tr = new StreamTranslator('responses', new Map([['read', 'read_file']]));
+  tr.accept({ type: 'response.output_text.delta', item_id: 'msg-1', output_index: 0, content_index: 0, delta: 'Checking now.' });
+  tr.accept({ type: 'response.output_item.added', output_index: 1, item: { id: 'fc-1', type: 'function_call', name: 'read', call_id: 'call-1', arguments: '' } });
+  tr.accept({ type: 'response.function_call_arguments.delta', item_id: 'fc-1', output_index: 1, delta: '{"path":' });
+  tr.accept({ type: 'response.function_call_arguments.delta', item_id: 'fc-1', output_index: 1, delta: '"a.txt"}' });
+  tr.accept({ type: 'response.function_call_arguments.done', item_id: 'fc-1', output_index: 1, arguments: '{"path":"a.txt"}' });
+  tr.accept({ type: 'response.output_item.done', output_index: 1, item: { id: 'fc-1', type: 'function_call', name: 'read', call_id: 'call-1', arguments: '{"path":"a.txt"}' } });
+  const final = tr.accept({ type: 'response.completed', response: { status: 'completed', output: [] } });
+  assert.deepEqual(final.flatMap(r => r.candidates[0].content.parts).filter(p => p.functionCall), [{ functionCall: { name: 'read_file', id: 'call-1', args: { path: 'a.txt' } } }]);
+  tr.end();
+});
+
+test('Responses retains complete argument events even without output_item.done', () => {
+  const tr = new StreamTranslator('responses', new Map([['read', 'read']]));
+  tr.accept({ type: 'response.output_item.added', output_index: 0, item: { id: 'fc-1', type: 'function_call', name: 'read', call_id: 'call-1', arguments: '' } });
+  tr.accept({ type: 'response.function_call_arguments.done', item_id: 'fc-1', arguments: '{"path":"a.txt"}' });
+  const final = tr.accept({ type: 'response.completed', response: { status: 'completed' } });
+  assert.equal(final[0].candidates[0].content.parts[0].functionCall.args.path, 'a.txt');
+});
+
+test('Responses reconciles streamed text per item instead of dropping every terminal message', () => {
+  const tr = new StreamTranslator('responses', new Map());
+  const first = tr.accept({ type: 'response.output_text.delta', item_id: 'msg-1', output_index: 0, content_index: 0, delta: 'Checking.' });
+  const final = tr.accept({ type: 'response.completed', response: { status: 'completed', output: [
+    { id: 'msg-1', type: 'message', content: [{ type: 'output_text', text: 'Checking.' }] },
+    { id: 'msg-2', type: 'message', content: [{ type: 'output_text', text: 'Done: 42.' }] },
+  ] } });
+  assert.equal([...first, ...final].flatMap(r => r.candidates[0].content.parts).map(p => p.text || '').join(''), 'Checking.Done: 42.');
+});
+
+test('Responses recovers a final-only suffix and text.done without a duplicate prefix', () => {
+  const tr = new StreamTranslator('responses', new Map());
+  const all = [];
+  all.push(...tr.accept({ type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'Hel' }));
+  all.push(...tr.accept({ type: 'response.output_text.done', output_index: 0, content_index: 0, text: 'Hello' }));
+  all.push(...tr.accept({ type: 'response.completed', response: { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'Hello' }] }] } }));
+  assert.equal(all.flatMap(r => r.candidates[0].content.parts).map(p => p.text || '').join(''), 'Hello');
+});
+
+test('Responses does not emit the same function call at item.done and completion', () => {
+  const tr = new StreamTranslator('responses', new Map([['read','read']]));
+  const item = { type: 'function_call', id: 'fc1', call_id: 'call1', name: 'read', arguments: '{}' };
+  assert.equal(tr.accept({ type: 'response.output_item.done', output_index: 0, item }).length, 0);
+  const final = tr.accept({ type: 'response.completed', response: { status: 'completed', output: [item] } });
+  assert.equal(final.flatMap(r => r.candidates[0].content.parts).filter(p => p.functionCall).length, 1);
+  assert.deepEqual(tr.accept({ type: 'response.completed', response: { status: 'completed', output: [item] } }), []);
+});
+
+test('Responses never executes partial function arguments on an incomplete response', () => {
+  const tr = new StreamTranslator('responses', new Map([['read','read']]));
+  tr.accept({ type: 'response.output_item.added', output_index: 0, item: { id: 'fc1', type: 'function_call', call_id: 'call1', name: 'read', arguments: '' } });
+  tr.accept({ type: 'response.function_call_arguments.delta', output_index: 0, delta: '{"path":' });
+  assert.throws(() => tr.accept({ type: 'response.incomplete', response: { status: 'incomplete', output: [] } }), /incomplete|arguments/i);
+});
+
+test('thought-only and truly empty streams do not masquerade as successful answers', () => {
+  const responseTr = new StreamTranslator('responses', new Map());
+  assert.throws(() => responseTr.accept({ type: 'response.completed', response: { status: 'completed', output: [{ type: 'reasoning', summary: [{ type: 'summary_text', text: 'Need to use a tool.' }] }] } }), /no.*text|no.*visible|empty|reasoning.only/i);
+  const chatTr = new StreamTranslator('chat', new Map());
+  chatTr.accept({ choices: [{ delta: { reasoning_content: 'Need a tool.' } }] });
+  assert.throws(() => chatTr.accept({ choices: [{ delta: {}, finish_reason: 'stop' }] }), /no.*text|no.*visible|empty|reasoning.only/i);
+});
+
+test('a legitimate text-only final answer still completes normally', () => {
+  for (const mode of ['responses', 'chat']) {
+    const tr = new StreamTranslator(mode, new Map());
+    const delta = mode === 'responses' ? { type: 'response.output_text.delta', delta: 'Done.' } : { choices: [{ delta: { content: 'Done.' } }] };
+    const final = mode === 'responses' ? { type: 'response.completed', response: { status: 'completed', output: [] } } : { choices: [{ delta: {}, finish_reason: 'stop' }] };
+    tr.accept(delta);
+    assert.equal(tr.accept(final)[0].candidates[0].finishReason, 'STOP');
+    tr.end();
+  }
+});
+
+test('Responses parallel calls with interleaved deltas retain independent IDs and arguments', () => {
+  const tr = new StreamTranslator('responses', new Map([['read', 'read']]));
+  for (const [i,id] of [[0,'a'],[1,'b']]) tr.accept({ type: 'response.output_item.added', output_index: i, item: { id, type: 'function_call', call_id: 'call-'+id, name: 'read', arguments: '' } });
+  tr.accept({ type: 'response.function_call_arguments.delta', item_id: 'a', delta: '{"n":1' });
+  tr.accept({ type: 'response.function_call_arguments.delta', item_id: 'b', delta: '{"n":2' });
+  tr.accept({ type: 'response.function_call_arguments.delta', item_id: 'a', delta: '}' });
+  tr.accept({ type: 'response.function_call_arguments.delta', item_id: 'b', delta: '}' });
+  const parts = tr.accept({ type: 'response.completed', response: { status: 'completed', output: [] } })[0].candidates[0].content.parts;
+  assert.deepEqual(parts.map(p=>[p.functionCall.id,p.functionCall.args]), [['call-a',{n:1}],['call-b',{n:2}]]);
+});
+
+test('non-streaming empty providers fail with a meaningful diagnostic', () => {
+  const { fromResponsesResponse } = require('../src/core/protocol.cjs');
+  assert.throws(()=>fromResponsesResponse({status:'completed',output:[]}, new Map()), /no.*text|no.*visible|empty/i);
+  assert.throws(()=>fromChatResponse({choices:[{message:{reasoning_content:'thinking'},finish_reason:'stop'}]},new Map()), /no.*text|no.*visible|empty/i);
+});
+
+test('Responses id-only deltas do not overwrite output indices or combine separate messages', () => {
+  for (const added of [true, false]) {
+    const tr = new StreamTranslator('responses', new Map());
+    const all=[];
+    if (added) for (const [i,id] of [[0,'m1'],[1,'m2']]) tr.accept({type:'response.output_item.added',output_index:i,item:{type:'message',id,content:[]}});
+    all.push(...tr.accept({type:'response.output_text.delta',item_id:'m1',delta:'First.'}));
+    all.push(...tr.accept({type:'response.output_text.delta',item_id:'m2',delta:'Second.'}));
+    all.push(...tr.accept({type:'response.completed',response:{status:'completed',output:[{id:'m1',type:'message',content:[{type:'output_text',text:'First.'}]},{id:'m2',type:'message',content:[{type:'output_text',text:'Second.'}]}]}}));
+    assert.equal(all.flatMap(r=>r.candidates[0].content.parts).map(p=>p.text||'').join(''),'First.Second.');
+  }
+});
+
+test('Responses arguments.done clears stale in_progress tool status and preserves explicit failures', () => {
+  const tr=new StreamTranslator('responses',new Map([['read','read']]));
+  tr.accept({type:'response.output_item.added',output_index:0,item:{type:'function_call',id:'fc',call_id:'call',name:'read',arguments:'',status:'in_progress'}});
+  tr.accept({type:'response.function_call_arguments.done',item_id:'fc',arguments:'{}'});
+  assert.equal(tr.accept({type:'response.completed',response:{status:'completed',output:[]}})[0].candidates[0].content.parts[0].functionCall.name,'read');
+  const failed=new StreamTranslator('responses',new Map([['read','read']]));
+  failed.accept({type:'response.output_item.done',output_index:0,item:{type:'function_call',id:'fc',call_id:'call',name:'read',arguments:'{}',status:'incomplete'}});
+  assert.throws(()=>failed.accept({type:'response.completed',response:{status:'completed',output:[]}}),/incomplete/i);
+});
+
+test('Responses rejects in_progress terminal responses and maps content-filter finish reason', () => {
+  assert.throws(()=>new StreamTranslator('responses',new Map()).accept({type:'response.completed',response:{status:'in_progress',output:[]}}),/terminal/i);
+  const tr=new StreamTranslator('responses',new Map());
+  const result=tr.accept({type:'response.incomplete',response:{status:'incomplete',incomplete_details:{reason:'content_filter'},output:[]}});
+  assert.equal(result[0].candidates[0].finishReason,'SAFETY');
+});
+
+test('Chat never executes a syntactically valid but token-truncated function call', () => {
+  const names = new Map([['read','read']]);
+  const tr=new StreamTranslator('chat',names);
+  tr.accept({choices:[{delta:{tool_calls:[{index:0,id:'call1',function:{name:'read',arguments:'{}'}}]}}]});
+  assert.throws(()=>tr.accept({choices:[{delta:{},finish_reason:'length'}]}),/incomplete/i);
+  assert.throws(()=>fromChatResponse({choices:[{message:{tool_calls:[{id:'call1',function:{name:'read',arguments:'{}'}}]},finish_reason:'length'}]},names),/incomplete/i);
+});
+
+test('Responses full terminal calls clear stale status when snapshot omits item status', () => {
+  const tr=new StreamTranslator('responses',new Map([['read','read']]));
+  tr.accept({type:'response.output_item.added',output_index:0,item:{id:'fc',type:'function_call',name:'read',call_id:'call',arguments:'',status:'in_progress'}});
+  const result=tr.accept({type:'response.completed',response:{status:'completed',output:[{id:'fc',type:'function_call',name:'read',call_id:'call',arguments:'{}'}]}});
+  assert.equal(result[0].candidates[0].content.parts[0].functionCall.id,'call');
+});
+
+// 0.2.0: optional request settings retain provider defaults unless selected.
+test('sampling options preserve zero and omit blanks, with explicit manual reasoning override', () => {
+  const body={contents:[{role:'user',parts:[{text:'Hello'}]}],generationConfig:{temperature:0.8}};
+  const base={...model,model:'compatible-model',parameterMode:'manual',temperature:0,topP:0.75};
+  const chat=toChatRequest(body,base,false).payload;
+  assert.equal(chat.temperature,0);assert.equal(chat.top_p,0.75);
+  const responses=toResponsesRequest(chat);assert.equal(responses.temperature,0);assert.equal(responses.top_p,0.75);
+  const auto=toChatRequest(body,{...base,model:'gpt-6.1-sol',parameterMode:'auto',reasoningEffort:'high'},false).payload;
+  assert.equal(auto.temperature,undefined);assert.equal(auto.top_p,undefined);assert.equal(auto.max_completion_tokens,8192);
+  const blank=toChatRequest({contents:[]},{...base,temperature:undefined,topP:undefined},false).payload;
+  assert.equal(blank.temperature,undefined);assert.equal(blank.top_p,undefined);
+  assert.equal(toChatRequest(body,{...base,model:'deepseek-reasoner',reasoningEffort:'high'},false).payload.temperature,0);
+});
+
+
+test('SSE accepts one leading BOM and CR/LF/CRLF framing at every byte boundary', async () => {
+  for (const separator of ['\r', '\n', '\r\n']) {
+    const bytes = Buffer.from(`\uFEFFdata: {"first":"Привет 👋"}${separator}${separator}data: {"last":true}${separator}${separator}data: [DONE]${separator}${separator}`);
+    const output = [];
+    for await (const event of parseSSE(Readable.from([...bytes].map(byte => Buffer.from([byte]))))) output.push(event);
+    assert.deepEqual(output, [{ first: 'Привет 👋' }, { last: true }]);
+  }
+});
+
+test('malformed SSE exposes a stable reason, never parser payload text', async () => {
+  await assert.rejects(async () => { for await (const _ of parseSSE(Readable.from([Buffer.from('data: {"private-secret":not-json}\n\n')]))) {} },
+    error => error.code === 'EINVALIDPROVIDERJSON' && !error.message.includes('private-secret'));
+});
+
+test('Responses content-part snapshots preserve sparse final suffixes and refusals without duplication', () => {
+  const translator = new StreamTranslator('responses', new Map());
+  const values = [
+    translator.accept({ type: 'response.output_text.delta', item_id: 'm', output_index: 0, content_index: 0, delta: 'Checking. ' }),
+    translator.accept({ type: 'response.content_part.done', item_id: 'm', output_index: 0, content_index: 0, part: { type: 'output_text', text: 'Checking. Finished.' } }),
+    translator.accept({ type: 'response.content_part.done', item_id: 'm', output_index: 0, content_index: 0, part: { type: 'output_text', text: 'Checking. Finished.' } }),
+    translator.accept({ type: 'response.content_part.done', item_id: 'm', output_index: 0, content_index: 1, part: { type: 'refusal', refusal: 'Cannot do that.' } }),
+    translator.accept({ type: 'response.completed', response: { status: 'completed', output: [] } }),
+  ].flat();
+  translator.end();
+  assert.equal(values.flatMap(value => value.candidates[0].content.parts).map(part => part.text || '').join(''), 'Checking. Finished.Cannot do that.');
+  assert.equal(values.at(-1).candidates[0].finishReason, 'STOP');
+});
+
+test('Responses argument-done metadata recovers sparse tool identity only at terminal completion', () => {
+  const translator = new StreamTranslator('responses', new Map([['read', 'native_read']]));
+  const done = translator.accept({ type: 'response.function_call_arguments.done', item_id: 'fc', output_index: 0, name: 'read', call_id: 'call1', arguments: '{"value":42}' });
+  assert.equal(done.length, 0);
+  const result = translator.accept({ type: 'response.completed', response: { status: 'completed', output: [] } });
+  assert.deepEqual(result[0].candidates[0].content.parts[0].functionCall, { name: 'native_read', args: { value: 42 }, id: 'call1' });
+});
+
+test('Responses rejects changed established tool identity and absent metadata, without early calls', () => {
+  for (const change of [{ name: 'other' }, { call_id: 'other-call' }]) {
+    const translator = new StreamTranslator('responses', new Map([['read', 'read']]));
+    translator.accept({ type: 'response.output_item.added', output_index: 0, item: { id: 'fc', type: 'function_call', name: 'read', call_id: 'call1', arguments: '' } });
+    assert.throws(() => translator.accept({ type: 'response.function_call_arguments.done', item_id: 'fc', output_index: 0, name: 'read', call_id: 'call1', arguments: '{}', ...change }), error => error.code === 'EPROVIDERIDENTITY');
+  }
+  const missing = new StreamTranslator('responses', new Map([['read', 'read']]));
+  missing.accept({ type: 'response.function_call_arguments.done', item_id: 'fc', output_index: 0, arguments: '{}' });
+  assert.throws(() => missing.accept({ type: 'response.completed', response: { status: 'completed', output: [] } }), error => error.code === 'EUNDECLAREDPROVIDERTOOL');
+});
+
+test('crossed API shapes fail explicitly instead of changing selected request mode', () => {
+  assert.throws(() => new StreamTranslator('responses', new Map()).accept({ choices: [{ delta: { content: 'Hi' } }] }), error => error.code === 'EPROVIDERFORMAT');
+  assert.throws(() => new StreamTranslator('chat', new Map()).accept({ type: 'response.completed', response: { output: [] } }), error => error.code === 'EPROVIDERFORMAT');
+  assert.throws(() => new StreamTranslator('chat', new Map()).accept(null), error => error.code === 'EPROVIDERFORMAT');
+});
+
+test('stream EOF, invalid tool args and text mutation have distinct fixed codes', () => {
+  assert.throws(() => new StreamTranslator('responses', new Map()).end(), error => error.code === 'EPROVIDERTRUNCATED');
+  assert.throws(() => fromChatResponse({ choices: [{ message: { tool_calls: [{ function: { name: 'read', arguments: '{bad' } }] }, finish_reason: 'tool_calls' }] }, new Map([['read', 'read']])), error => error.code === 'EINVALIDTOOLARGUMENTS');
+  const translator = new StreamTranslator('responses', new Map());
+  translator.accept({ type: 'response.output_text.delta', output_index: 0, delta: 'Already emitted' });
+  assert.throws(() => translator.accept({ type: 'response.output_text.done', output_index: 0, text: 'Changed' }), error => error.code === 'EPROVIDERTEXTMISMATCH');
+});

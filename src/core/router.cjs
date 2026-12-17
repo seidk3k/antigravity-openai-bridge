@@ -4,8 +4,8 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { once } = require('node:events');
-const { endpoint, OPENCODE_USER_AGENT } = require('./config.cjs');
-const { request, readLimited, parseSSE } = require('./transport.cjs');
+const { endpoint } = require('./config.cjs');
+const { request, decodeStream, readLimited, parseSSE } = require('./transport.cjs');
 const { systemProxy } = require('./system-proxy.cjs');
 const { compressResponsesInput } = require('./turn-guard.cjs');
 const { matchesModel, allocateCatalogSlots, mergeCatalog, toChatRequest, toResponsesRequest, fromChatResponse, fromResponsesResponse, StreamTranslator } = require('./protocol.cjs');
@@ -34,13 +34,22 @@ function transportHeaders(source) {
 function providerHeaders(model, body) {
   const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
   if (model.apiKey) headers.authorization = `Bearer ${model.apiKey}`;
-  for (const [name, value] of Object.entries(model.headers || {})) headers[name.toLowerCase()] = value;
-  if (model.spoofOpenCode) headers['user-agent'] = OPENCODE_USER_AGENT;
+  for (const [name, value] of Object.entries(model.headers || {})) {
+    // Old builds offered an OpenCode impersonation switch. Retain old settings
+    // on disk for rollback, but never use another client's identity to get past
+    // a provider's client-access check in this release.
+    if (name.toLowerCase() === 'user-agent') continue;
+    headers[name.toLowerCase()] = value;
+  }
   headers['content-length'] = String(body.length);
   return headers;
 }
 
-async function providerRequest(model, nativeBody, stream, signal) {
+async function providerRequest(model, nativeBody, stream, signal, relayManager) {
+  if (model.relay?.enabled) {
+    if (!relayManager) throw new Error('This provider requires the configured local relay. Start or update the bridge runtime.');
+    model = { ...model, ...await relayManager.ensure(model) };
+  }
   const { payload: chat, names } = toChatRequest(nativeBody, model, stream);
   const payload = model.apiMode === 'responses' ? toResponsesRequest(chat) : chat;
   if (model.apiMode === 'responses') payload.input = compressResponsesInput(payload.input, model.baseUrl);
@@ -48,23 +57,26 @@ async function providerRequest(model, nativeBody, stream, signal) {
   const response = await request(endpoint(model.baseUrl, model.apiMode === 'responses' ? 'responses' : 'chat/completions'), {
     method: 'POST', body, headers: providerHeaders(model, body), timeoutMs: model.timeoutMs, signal,
   });
-  return { response, names };
+  return { response: response.statusCode >= 200 && response.statusCode < 300 ? decodeStream(response) : response, names };
 }
 
-async function forwardCustom(model, body, stream, res, controller) {
+async function forwardCustom(model, body, stream, res, controller, relayManager, onDiagnostic) {
+  let phase = 'request';
   const timeout = setTimeout(() => controller.abort(), model.timeoutMs || 180000);
   timeout.unref?.();
   try {
-    const { response, names } = await providerRequest(model, body, stream, controller.signal);
+    const { response, names } = await providerRequest(model, body, stream, controller.signal, relayManager);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       response.destroy();
       const status = response.statusCode >= 400 && response.statusCode <= 599 ? response.statusCode : 502;
+      onDiagnostic(`Custom provider returned HTTP ${response.statusCode}; stopped without retry or route changes.`);
       json(res, status, { error: { code: status, message: `Custom provider returned HTTP ${response.statusCode}. Check the profile URL, key, model, and quota.` } });
       return;
     }
-    const type = String(response.headers['content-type'] || '');
+    const type = String(response.headers['content-type'] || '').split(';', 1)[0].trim().toLowerCase();
     const envelope = value => ({ response: value, traceId: '', metadata: {} });
-    if (stream && type.includes('text/event-stream')) {
+    if (stream && type === 'text/event-stream') {
+      phase = 'stream';
       // Once streaming starts, transport.request enforces socket inactivity.
       // A healthy response may take much longer than one timeout interval.
       clearTimeout(timeout);
@@ -78,14 +90,58 @@ async function forwardCustom(model, body, stream, res, controller) {
       translator.end();
       res.end();
     } else {
-      const data = JSON.parse((await readLimited(response)).toString('utf8'));
+      phase = 'response';
+      const bytes = await readLimited(response);
+      let data;
+      try { data = JSON.parse(bytes.toString('utf8')); }
+      catch { throw Object.assign(new Error('Provider returned invalid JSON.'), { code: 'EINVALIDPROVIDERJSON' }); }
       const mapped = model.apiMode === 'responses' ? fromResponsesResponse(data, names) : fromChatResponse(data, names);
       if (stream) {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
         res.end(`data: ${JSON.stringify(envelope(mapped))}\n\n`);
       } else json(res, 200, envelope(mapped));
     }
+  } catch (error) {
+    if (!error || typeof error !== 'object') error = new Error('Provider request failed.');
+    error.bridgePhase = phase;
+    throw error;
   } finally { clearTimeout(timeout); }
+}
+
+// Fixed, finite diagnostic vocabulary. Do not expose arbitrary error messages or
+// codes: a SyntaxError can contain provider text and a socket error can contain
+// an endpoint, proxy URL, or other identifying request data.
+const PROVIDER_ERRORS = Object.freeze({
+  EEMPTYPROVIDEROUTPUT: 'Provider returned no visible text or tool calls (empty or reasoning-only response). Check provider API compatibility.',
+  EPROVIDERTRUNCATED: 'Provider stream ended before its completion event.',
+  EINVALIDPROVIDERJSON: 'Provider response contained invalid JSON or SSE data.',
+  EPROVIDERENCODING: 'Provider response used an invalid or unsupported content encoding.',
+  EPROVIDERFORMAT: 'Provider response did not match the selected API format.',
+  EPROVIDERFAILED: 'Provider reported a failed response or stream.',
+  EPROVIDERNOTTERMINAL: 'Provider did not return a terminal response.',
+  EINCOMPLETETOOLCALL: 'Provider returned an incomplete function call. No tool was executed.',
+  EINVALIDTOOLARGUMENTS: 'Provider returned invalid tool arguments. No tool was executed.',
+  EUNDECLAREDPROVIDERTOOL: 'Provider returned an undeclared tool. No tool was executed.',
+  EDUPLICATETOOLCALL: 'Provider returned duplicate function call IDs. No tool was executed.',
+  EPROVIDERIDENTITY: 'Provider changed output item identity during the stream. No tool was executed.',
+  EPROVIDERTEXTMISMATCH: 'Provider changed text already emitted in the stream.',
+  EPROVIDERLIMIT: 'Provider response exceeded a bridge size limit.',
+  ETOOLHISTORY: 'A tool result did not match the preceding call in conversation history.',
+  ETOOLNAMECOLLISION: 'Declared tool names collided during request conversion.',
+  EIMAGESDISABLED: 'This model is configured without image support.',
+  EATTACHMENTFORMAT: 'An attachment format is unsupported. Use the agent file tools.',
+});
+const NETWORK_CODES = new Set(['ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EPIPE', 'EHOSTUNREACH', 'ENETUNREACH', 'EPROTO', 'ERR_STREAM_PREMATURE_CLOSE']);
+const TLS_CODES = new Set(['ERR_TLS_CERT_ALTNAME_INVALID', 'CERT_HAS_EXPIRED', 'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT']);
+function providerFailure(error) {
+  let code = error?.code;
+  let detail = Object.hasOwn(PROVIDER_ERRORS, code) ? PROVIDER_ERRORS[code] : '';
+  if (!detail && ['ETIMEDOUT', 'ESOCKETTIMEDOUT', 'ERR_HTTP_REQUEST_TIMEOUT'].includes(code)) { code = 'ETIMEDOUT'; detail = 'The provider connection timed out.'; }
+  if (!detail && NETWORK_CODES.has(code)) { code = 'EPROVIDERNETWORK'; detail = 'The provider connection failed or closed early.'; }
+  if (!detail && TLS_CODES.has(code)) { code = 'EPROVIDERTLS'; detail = 'Provider TLS certificate validation failed. TLS verification remains enabled.'; }
+  if (!detail) { code = 'EPROVIDERUNKNOWN'; detail = 'Bridge request failed. Check the provider settings, model support, and protocol.'; }
+  const phase = ['request', 'stream', 'response'].includes(error?.bridgePhase) ? error.bridgePhase : 'routing';
+  return { reason: code, message: detail + ' [BRIDGE:' + code + '; phase=' + phase + ']' };
 }
 
 function decodeResponse(bytes, encoding) {
@@ -130,7 +186,7 @@ async function googleRequest(target, options, proxy, fallbackDirect) {
   throw error;
 }
 
-async function startRouter({ loadModels, cloudOrigin = GOOGLE_CLOUD, genaiOrigin = GOOGLE_GENAI, onDiagnostic = () => {} }) {
+async function startRouter({ loadModels, relayManager, cloudOrigin = GOOGLE_CLOUD, genaiOrigin = GOOGLE_GENAI, onDiagnostic = () => {} }) {
   const token = crypto.randomBytes(32).toString('hex');
   const prefix = `/bridge/${token}`;
   const catalogSlots = new Map();
@@ -163,7 +219,7 @@ async function startRouter({ loadModels, cloudOrigin = GOOGLE_CLOUD, genaiOrigin
         const model = models.find(m => matchesModel(m, id));
         if (model) {
           clearTimeout(deadline); // forwardCustom owns the provider timeout.
-          await forwardCustom(model, data.request || data, route.includes('streamGenerateContent'), res, controller);
+          await forwardCustom(model, data.request || data, route.includes('streamGenerateContent'), res, controller, relayManager, onDiagnostic);
           return;
         }
         if (typeof id === 'string' && (id.startsWith('bridge-') || [...catalogSlots.values()].some(slot => [
@@ -221,14 +277,21 @@ async function startRouter({ loadModels, cloudOrigin = GOOGLE_CLOUD, genaiOrigin
     } catch (error) {
       const canceled = error.name === 'AbortError';
       if (googleMetadata) {
-        const code = error.code && error.code !== 'EGOOGLEROUTE' && /^[A-Z0-9_]+$/.test(error.code) ? ` (${error.code})` : '';
+        const code = NETWORK_CODES.has(error.code) || TLS_CODES.has(error.code) || ['ETIMEDOUT', 'ESOCKETTIMEDOUT', 'ERR_HTTP_REQUEST_TIMEOUT'].includes(error.code) ? ` (${error.code})` : '';
         onDiagnostic(canceled ? 'Google account request was canceled or timed out.'
           : `Google account request failed${code}. Check the proxy or VPN connection and retry sign-in.`);
         json(res, canceled ? 504 : 502, { error: { message: canceled ? 'Google account request canceled or timed out.'
           : 'Google account service is unreachable. Check the proxy or VPN connection, then retry sign-in.' } });
       } else {
-        onDiagnostic(canceled ? 'Request was canceled or timed out.' : 'Bridge request failed. Check the provider settings and protocol.');
-        json(res, canceled ? 504 : 502, { error: { message: canceled ? 'Request canceled or timed out.' : 'Bridge request failed. Check the provider settings, model support, and protocol.' } });
+        const failure = providerFailure(error);
+        const detail = failure.message;
+        onDiagnostic(canceled ? 'Request was canceled or timed out.' : detail);
+        if (res.headersSent && !res.writableEnded && !res.destroyed) {
+          // Preserve an explicit failed stream instead of a silent EOF after a
+          // preamble. Never turn malformed/empty output into a successful STOP,
+          // fabricate a tool, or replay a request whose text was already sent.
+          res.end(`data: ${JSON.stringify({ error: { code: canceled ? 504 : 502, status: canceled ? 'DEADLINE_EXCEEDED' : 'INTERNAL', reason: canceled ? 'ECANCELED' : failure.reason, message: canceled ? 'Request canceled or timed out.' : detail } })}\n\n`);
+        } else json(res, canceled ? 504 : 502, { error: { reason: canceled ? 'ECANCELED' : failure.reason, message: canceled ? 'Request canceled or timed out.' : detail } });
       }
     } finally { clearTimeout(deadline); }
   });
@@ -247,4 +310,4 @@ async function startRouter({ loadModels, cloudOrigin = GOOGLE_CLOUD, genaiOrigin
   };
 }
 
-module.exports = { startRouter, providerRequest, providerHeaders, googleRequest, GOOGLE_CLOUD, GOOGLE_GENAI };
+module.exports = { startRouter, providerRequest, providerHeaders, providerFailure, googleRequest, GOOGLE_CLOUD, GOOGLE_GENAI };
