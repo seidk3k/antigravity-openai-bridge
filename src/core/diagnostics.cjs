@@ -3,6 +3,7 @@
 const { performance } = require('node:perf_hooks');
 const { readLimited, parseSSE } = require('./transport.cjs');
 const { fromChatResponse, fromResponsesResponse, StreamTranslator } = require('./protocol.cjs');
+const { detectLocationRestriction } = require('./compat-errors.cjs');
 
 const MAX_DURATION_MS = 90000;
 const MAX_REQUESTS = 3;
@@ -17,6 +18,7 @@ const TEXT_MARKER = 'BRIDGE_DIAGNOSTIC_OK';
 const MESSAGES = Object.freeze({
   invalid_input: 'Choose a saved model and a supported diagnostic kind.',
   authentication: 'Provider authentication or access was denied. Diagnostics stopped; no further requests were sent.',
+  location: 'The provider reported a location restriction. Diagnostics stopped; no route or client-profile changes were made.',
   rate_limit: 'Provider quota or rate limit was reached. Diagnostics stopped; no further requests were sent.',
   http: 'Provider returned an unsuccessful HTTP status. Diagnostics stopped without retrying.',
   network: 'The provider connection failed. Diagnostics stopped without retrying.',
@@ -70,7 +72,14 @@ function classify(error, phase, aborted) {
   if (aborted) return new DiagnosticFailure('timeout');
   if (error instanceof DiagnosticFailure) return error;
   const status = errorStatus(error);
-  if (status !== undefined) return new DiagnosticFailure(statusCategory(status), status);
+  if (status !== undefined) {
+    // Structured adapters may attach the already-received error body or a
+    // pre-classified location flag; no extra network read happens here.
+    if (error?.locationRestricted === true && (status === 400 || status === 403)) return new DiagnosticFailure('location', status);
+    const body = error?.body ?? error?.data ?? error?.response?.body ?? error?.response?.data;
+    if (typeof body !== 'undefined' && detectLocationRestriction(status, body)) return new DiagnosticFailure('location', status);
+    return new DiagnosticFailure(statusCategory(status), status);
+  }
   if (error?.name === 'AbortError' || TIMEOUT_CODES.has(error?.code)) return new DiagnosticFailure('timeout');
   if (error?.code === 'EEMPTYPROVIDEROUTPUT') return new DiagnosticFailure('empty_output');
   if (NETWORK_CODES.has(error?.code) || phase === 'request') return new DiagnosticFailure('network');
@@ -312,7 +321,7 @@ function reportCheck(name, ok, started, details, failure) {
  * text/tools each make one request. sequence makes a standalone text request,
  * then a two-turn preamble + echo call / echo result + answer exchange (3 total).
  * Stop at the first failure, with no retries, protocol fallback, or automatic
- * changes to the saved route or optional OpenCode compatibility profile. The whole run, including streaming, has one <=90-second deadline.
+ * changes to the saved route or optional client compatibility flags (OpenCode User-Agent, client-state normalization). The whole run, including streaming, has one <=90-second deadline.
  */
 async function runDiagnostics(model, options = {}) {
   const started = performance.now();

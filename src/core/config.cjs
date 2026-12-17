@@ -156,6 +156,9 @@ function profileSettings(input, previous) {
   const spoofOpenCode = input.spoofOpenCode === undefined
     ? previous?.spoofOpenCode === true
     : boolean(input.spoofOpenCode, false, 'OpenCode compatibility profile');
+  const normalizeCompatState = input.normalizeCompatState === undefined
+    ? previous?.normalizeCompatState === true
+    : boolean(input.normalizeCompatState, false, 'Client state compatibility normalization');
   return {
     name: text(input.name, 'Profile name', 100),
     baseUrl: normalizeBaseUrl(input.baseUrl),
@@ -164,6 +167,7 @@ function profileSettings(input, previous) {
     timeoutMs: integer(input.timeoutMs ?? 180000, 5000, 600000, 'Timeout'),
     relay: validateRelay(input.relay === undefined ? previous?.relay : input.relay),
     spoofOpenCode,
+    normalizeCompatState,
   };
 }
 
@@ -174,7 +178,7 @@ const newId = () => crypto.randomBytes(8).toString('hex');
 function visibleProfiles(profiles) {
   return profiles.map(profile => {
     const { credentials, ...p } = profile;
-    return { ...p, spoofOpenCode: p.spoofOpenCode === true, relay: validateRelay(p.relay),
+    return { ...p, spoofOpenCode: p.spoofOpenCode === true, normalizeCompatState: p.normalizeCompatState === true, relay: validateRelay(p.relay),
       models: p.models.map(m => ({ ...m, parameterMode: m.parameterMode ?? 'auto' })),
       keyHint: p.keyHint || '', hasCredentials: Boolean(credentials), revision: profileRevision(profile) };
   });
@@ -350,9 +354,10 @@ class ConfigStore {
     const models = this.read().profiles.filter(p => p.enabled).flatMap(p => {
       const secrets = this.unseal(p);
       const spoofOpenCode = p.spoofOpenCode === true;
+      const normalizeCompatState = p.normalizeCompatState === true;
       const headers = applyOpenCodeProfile(validateHeaders(secrets.headers), spoofOpenCode);
       return p.models.filter(m => m.enabled).map(m => ({ ...m, parameterMode: m.parameterMode ?? 'auto', profileId: p.id, profileName: p.name,
-        baseUrl: normalizeBaseUrl(p.baseUrl), apiMode: p.apiMode, timeoutMs: p.timeoutMs, spoofOpenCode,
+        baseUrl: normalizeBaseUrl(p.baseUrl), apiMode: p.apiMode, timeoutMs: p.timeoutMs, spoofOpenCode, normalizeCompatState,
         relay: validateRelay(p.relay), apiKey: secrets.apiKey, headers: { ...headers } }));
     });
     this.resolvedCache = { source, models };

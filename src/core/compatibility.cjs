@@ -26,21 +26,21 @@ function compatibilityReport(snapshot) {
   if(snapshot.externalPatchMarker) add('External modifications','Внешние изменения','warning','An external patch marker exists. This read-only audit cannot guarantee compatibility with every third-party binary patch.',
     'Найден маркер внешних патчей. Проверка только на чтение не гарантирует совместимость со всеми сторонними бинарными патчами.');
   add('Proxy routing','Маршрутизация прокси',snapshot.systemProxyPresent?'info':'ok',
-    snapshot.systemProxyPresent?'A system/environment proxy is configured. Custom providers use only their selected relay route; no quota, location or entitlement checks are changed.':'No system proxy was detected. Direct mode and a deliberately configured loopback proxy are available.',
-    snapshot.systemProxyPresent?'Обнаружен системный прокси или настройка окружения. Провайдеры используют выбранный маршрут релея; квоты, региональные проверки и права доступа не меняются.':'Системный прокси не найден. Доступны прямое соединение и явно настроенный локальный прокси.');
+    snapshot.systemProxyPresent?'A system/environment proxy is configured. Provider relays use only the selected route; local loopback proxies, custom DNS, and OAuth verification URL handling are supported user-controlled options.':'No system proxy was detected. Direct mode, local loopback proxies, and custom DNS remain available when configured explicitly.',
+    snapshot.systemProxyPresent?'Обнаружен системный прокси или настройка окружения. Релеи провайдеров используют только выбранный маршрут; локальный прокси, свой DNS и обработка OAuth URL подтверждения поддерживаются как явные пользовательские настройки.':'Системный прокси не найден. Прямой режим, локальный прокси и свой DNS доступны при явной настройке.');
   if(snapshot.lsProxyPresent) add('Legacy proxy variable','Переменная внешнего прокси','info','An external language-server proxy variable is present. It is not overwritten by this manager.',
     'Присутствует внешняя переменная прокси language server. Менеджер её не перезаписывает.');
   if(snapshot.legacyRelayProfiles) add('Legacy relay','Старый релей','warning','Some profiles depend on a separate localhost relay. They are left unchanged; migrate explicitly to the actual upstream URL and built-in relay.',
     'Часть профилей зависит от отдельного localhost-релея. Они сохранены без изменений; миграция на настоящий upstream и встроенный релей выполняется явно.');
   if(snapshot.legacyClientIdentity) add('OpenCode compatibility profile','Профиль совместимости OpenCode','info',
-    'The optional OpenCode client compatibility profile is enabled for one or more provider profiles. It is sent only to those configured providers; use it only where permitted.',
-    'Опциональный профиль совместимости клиента OpenCode включён для одного или нескольких профилей провайдеров. Он отправляется только выбранным провайдерам; используйте его только там, где это разрешено.');
+    'Optional client compatibility profiles (OpenCode User-Agent and/or client-state normalization) are enabled for one or more provider profiles. They apply only to those configured providers; use them only where permitted.',
+    'Опциональные профили совместимости клиента (User-Agent OpenCode и/или нормализация состояния) включены для одного или нескольких профилей провайдеров. Они применяются только к выбранным провайдерам; используйте их только там, где это разрешено.');
   if(snapshot.legacyAdapter) add('Legacy adapter','Старый адаптер','info','A legacy Responses adapter configuration exists. This build does not automatically start or replace it.',
     'Найдена конфигурация старого Responses-адаптера. Сборка не запускает и не заменяет его автоматически.');
   add('Relay lifecycle','Жизненный цикл релея','ok','Enabled built-in relays start on demand inside the Antigravity bridge. Closing the manager does not stop the runtime relay. No extra login task is needed.',
     'Встроенные релеи запускаются по необходимости внутри моста Antigravity. Закрытие менеджера не останавливает runtime-релей. Отдельная задача автозапуска не нужна.');
-  add('Audit limits','Ограничения проверки','info','Local read-only audit only; no provider requests, host/DNS changes, permission changes or third-party feature activation. This is not a full AI Unlocker replacement.',
-    'Только локальная проверка на чтение: без запросов провайдеров, правки hosts/DNS, разрешений и включения сторонних функций. Это не полная замена AI Unlocker.');
+  add('Audit limits','Ограничения проверки','info','Local audit only; this check makes no provider requests. Provider profiles can explicitly use local loopback proxies, custom DNS, OpenCode compatibility flags, and OAuth verification URL extraction.',
+    'Только локальная проверка: она не делает запросов к провайдерам. Профили провайдеров могут явно использовать локальный прокси, свой DNS, флаги совместимости OpenCode и извлечение OAuth URL подтверждения.');
   return {ok:!checks.some(c=>c.status==='warning'),checks,notes:[]};
 }
 
@@ -54,7 +54,7 @@ function auditCompatibility({profiles=[],installDir,directory=CONFIG_DIR,environ
     systemProxyPresent:Boolean(systemProxy(environment)),
     lsProxyPresent:Boolean(environment.AG_LS_PROXY),
     legacyAdapter:fs.existsSync(path.join(directory,'responses-adapter.json')),
-    legacyClientIdentity:profiles.some(p=>p.spoofOpenCode===true),
+    legacyClientIdentity:profiles.some(p=>p.spoofOpenCode===true||p.normalizeCompatState===true),
     legacyRelayProfiles:profiles.filter(p=>{
       try{const url=new URL(p.baseUrl);return ['127.0.0.1','localhost','[::1]'].includes(url.hostname)&&url.port==='17890';}catch{return false;}
     }).length,

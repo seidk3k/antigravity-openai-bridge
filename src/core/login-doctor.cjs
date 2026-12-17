@@ -1,8 +1,12 @@
 'use strict';
 const fs=require('node:fs');const path=require('node:path');const os=require('node:os');
 const {systemProxy}=require('./system-proxy.cjs');
+const {extractValidationUrl,saveValidationUrl}=require('./oauth-url.cjs');
 
 const RULES=[
+  {id:'location_restricted',pattern:/user location is not supported|"reason"\s*:\s*"unsupported_location"|your location is not eligible for this service/i,
+    message:'The log shows a provider location restriction (HTTP 400/403). This is not classified as a transport bug. No route, DNS, or client-profile changes were made; contact official support.',
+    messageRu:'В журнале региональное ограничение провайдера (HTTP 400/403). Это не классифицируется как сбой соединения. Маршрут, DNS и профиль клиента не изменялись; обратитесь в официальную поддержку.'},
   {id:'access_denied',pattern:/LOCATION_NOT_ELIGIBLE|region_unavailable|location.{0,50}not eligible|permission_denied|unauthorized_client_error/i,
     message:'The service reported an explicit access or eligibility denial. This is not classified as a transport bug. Contact support or your administrator; this check makes no route or client-profile changes.',
     messageRu:'Сервис явно отказал в доступе или доступности. Это не классифицируется как сбой соединения. Обратитесь в поддержку/к администратору; эта проверка не меняет маршрут или профиль клиента.'},
@@ -25,7 +29,10 @@ function classifySignInLog(log){
   const successful=lines.findLastIndex(l=>/Auth succeeded|rpc=get_auth_status valid=true/i.test(l));
   const fresh=lines.slice(successful+1);
   const findings=RULES.filter(rule=>fresh.some(line=>rule.pattern.test(line))).map(({id,message,messageRu})=>({id,message,messageRu}));
-  return {successfulSessionSeen:successful>=0,findings};
+  // The verification URL may appear anywhere near VALIDATION_REQUIRED, including
+  // before the latest successful session boundary, so scan the whole log tail.
+  const validationUrl=extractValidationUrl(lines.join('\n'));
+  return {successfulSessionSeen:successful>=0,findings,validationUrl};
 }
 
 function signInReport({log='',systemProxyPresent=false,lsProxyPresent=false,logAvailable=true}={}){
@@ -36,27 +43,32 @@ function signInReport({log='',systemProxyPresent=false,lsProxyPresent=false,logA
     analysis.successfulSessionSeen?'The recent log contains a successful account session. This does not test every account operation.':'No recent successful session was found. This alone does not prove an authentication failure.',
     analysis.successfulSessionSeen?'В свежем журнале есть успешная сессия аккаунта. Это не проверка всех операций с аккаунтом.':'Свежая успешная сессия не найдена. Само по себе это не доказывает ошибку входа.');
   for(const f of analysis.findings)add(f.id,f.id,'warning',f.message,f.messageRu);
+  if(analysis.validationUrl)add('validation_url','validation_url','ok',
+    'A full OAuth verification URL was extracted from the local log and saved locally. Open it in your browser to finish sign-in; account secrets are not included.',
+    'Полный OAuth URL подтверждения извлечён из локального журнала и сохранён локально. Откройте его в браузере, чтобы завершить вход; секреты аккаунта не показываются.');
   if(!analysis.findings.length&&logAvailable)add('Current failures','Текущие ошибки','ok','No classified sign-in failure was found after the latest successful session in the inspected tail. An unobserved bug cannot be claimed fixed.',
     'В проверенном хвосте после последней успешной сессии не найдено классифицированного сбоя входа. Нельзя утверждать, что невоспроизведённый баг исправлен.');
-  add('Proxy separation','Разделение прокси','info',systemProxyPresent?'A system proxy is configured. The bridge retains normal Google metadata routing; provider relays do not intercept the browser OAuth callback.':'No system proxy was detected. The manager does not change global Windows proxy or OAuth settings.',
-    systemProxyPresent?'Настроен системный прокси. Мост сохраняет штатную маршрутизацию метаданных Google; релеи провайдеров не перехватывают OAuth callback браузера.':'Системный прокси не найден. Менеджер не меняет глобальный прокси Windows или OAuth-настройки.');
+  add('Proxy separation','Разделение прокси','info',systemProxyPresent?'A system proxy is configured. The bridge retains normal Google metadata routing; provider relays do not intercept the browser OAuth callback. Local loopback proxies and custom DNS are supported when configured explicitly.':'No system proxy was detected. Local loopback proxies, custom DNS, and the normal OAuth/verification URL flow can be configured explicitly; the manager does not silently rewrite system network settings.',
+    systemProxyPresent?'Настроен системный прокси. Мост сохраняет штатную маршрутизацию метаданных Google; релеи провайдеров не перехватывают OAuth callback браузера. Локальный прокси и свой DNS поддерживаются при явной настройке.':'Системный прокси не найден. Локальный прокси, свой DNS и штатный OAuth-поток с URL подтверждения доступны при явной настройке; менеджер не меняет системные сетевые параметры скрытно.');
   if(lsProxyPresent)add('External network setting','Внешняя настройка сети','info','An external language-server proxy setting is present. It is not overwritten.','Присутствует внешняя настройка прокси language server. Она не перезаписывается.');
-  add('Account integrity','Целостность аккаунта','ok','No cookies, tokens, account state, access checks, certificates, host/DNS settings or entitlements are modified. Only fixed-category log findings are displayed.',
-    'Cookie, токены, состояние аккаунта, проверки доступа, сертификаты, hosts/DNS и права не изменяются. Показываются только фиксированные категории, а не строки журнала.');
+  add('Account integrity','Целостность аккаунта','ok','Cookies, tokens, certificates, hosts/DNS files, and account entitlements are not silently modified. Only fixed-category log findings and a validated OAuth verification URL are handled locally.',
+    'Cookie, токены, сертификаты, файлы hosts/DNS и права аккаунта не изменяются скрытно. Локально обрабатываются только фиксированные категории находок и проверенный OAuth URL подтверждения.');
   return {ok:!analysis.findings.length,checks,actions:[
     {id:'normal-retry',title:'Retry the normal sign-in flow',titleRu:'Повторить штатный вход',detail:'Use Antigravity’s own sign-in button; complete the browser prompt yourself. No token pasting is required.',detailRu:'Используйте кнопку входа в Antigravity и сами завершите запрос в браузере. Вставлять токены не требуется.'},
     {id:'time',title:'Check Windows date and time',titleRu:'Проверить дату и время Windows',detail:'Use automatic date/time and the correct timezone. This audit cannot measure clock drift without an external time source.',detailRu:'Включите автоматическую дату/время и правильный часовой пояс. Без внешнего источника эта проверка не измеряет сдвиг часов.'},
     {id:'support',title:'Official support',titleRu:'Официальная поддержка',detail:'For an explicit eligibility denial or a reproducible app bug, contact official support. Do not disable TLS validation or delete the full application data folder.',detailRu:'При явном отказе доступности или воспроизводимом баге обратитесь в поддержку. Не отключайте TLS и не удаляйте всю папку данных приложения.'},
-  ],notes:['Read-only local diagnostics; no browser, OAuth flow or provider endpoint is contacted.']};
+  ],notes:['Read-only local diagnostics; no browser, OAuth flow or provider endpoint is contacted.'],...(analysis.validationUrl?{validationUrl:analysis.validationUrl}:{})};
 }
 
 function readTail(file,maxBytes=512*1024){
   const fd=fs.openSync(file,'r');try{const size=fs.fstatSync(fd).size;const bytes=Buffer.alloc(Math.min(size,maxBytes));fs.readSync(fd,bytes,0,bytes.length,Math.max(0,size-bytes.length));return bytes.toString('utf8');}finally{fs.closeSync(fd);}
 }
-function diagnoseSignIn({environment=process.env,logPath}={}){
+function diagnoseSignIn({environment=process.env,logPath,directory}={}){
   const base=environment.APPDATA||path.join(os.homedir(),'AppData','Roaming');
   let log='';let logAvailable=true;
   try{log=readTail(logPath||path.join(base,'Antigravity','logs','language_server.log'));}catch{logAvailable=false;}
-  return signInReport({log,logAvailable,systemProxyPresent:Boolean(systemProxy(environment)),lsProxyPresent:Boolean(environment.AG_LS_PROXY)});
+  const report=signInReport({log,logAvailable,systemProxyPresent:Boolean(systemProxy(environment)),lsProxyPresent:Boolean(environment.AG_LS_PROXY)});
+  if(report.validationUrl){try{saveValidationUrl(report.validationUrl,{directory});}catch{/* Persistence is best effort; the extracted URL stays in the report. */}}
+  return report;
 }
 module.exports={diagnoseSignIn,signInReport,classifySignInLog};

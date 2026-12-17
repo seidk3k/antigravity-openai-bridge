@@ -15,4 +15,13 @@ test('smart setup warns about existing relay and DeepSeek Responses without chan
 test('compatibility report describes limits without including private environment/URL details',()=>{
   const r=compatibilityReport({install:{supported:true,bridgeVersion:'0.1.8'},unlockerInstalled:true,externalPatchMarker:true,systemProxyPresent:true,lsProxyPresent:true,legacyRelayProfiles:1,legacyAdapter:true,secret:'DO_NOT_ECHO'});
   assert.equal(r.ok,false);assert.ok(r.checks.some(c=>c.name==='Relay lifecycle'));assert.ok(r.checks.some(c=>c.name==='Audit limits'));assert.ok(!JSON.stringify(r).includes('DO_NOT_ECHO'));
+  const text=JSON.stringify(r);
+  assert.ok(!text.includes('host/DNS changes'));assert.ok(!text.includes('no quota, location or entitlement checks are changed'));
+  assert.ok(text.includes('local loopback proxies, custom DNS'));
+});
+test('compatibility report reflects optional client-state normalization profiles without stale blocks',()=>{
+  const r=compatibilityReport({install:{supported:true,bridgeVersion:'0.1.8'},legacyClientIdentity:true});
+  const check=r.checks.find(c=>c.name==='OpenCode compatibility profile');
+  assert.ok(check);assert.ok(check.message.includes('client-state normalization'));
+  assert.ok(check.messageRu.includes('нормализация состояния'));
 });

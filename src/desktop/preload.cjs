@@ -33,6 +33,7 @@ contextBridge.exposeInMainWorld('bridge', {
   smartSetup: profile => invoke('bridge:smart-setup', profile),
   compatibility: () => invoke('bridge:compatibility'),
   loginDoctor: () => invoke('bridge:login-doctor'),
+  openValidationUrl: url => invoke('bridge:open-validation-url', url),
   openSupport: () => invoke('bridge:open-support'),
   openFolder: key => invoke('bridge:open-folder', key),
   openDocs: () => invoke('bridge:open-docs'),

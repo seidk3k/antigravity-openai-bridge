@@ -132,6 +132,28 @@ test('optional OpenCode compatibility profile materializes client headers and ca
   assert.throws(() => store.save({ ...saved, spoofOpenCode: 'yes' }), /OpenCode compatibility profile/);
 });
 
+test('optional client-state compatibility normalization is stored, projected, and toggled without changing credentials', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-compat-normalize-test-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const storage = mockStorage();
+  const store = new ConfigStore(storage, directory);
+  const input = { name: 'Normalize gateway', baseUrl: 'https://example.com/v1', models: [{ model: 'test-model' }] };
+  let saved = store.save({ ...input, normalizeCompatState: true })[0];
+  assert.equal(saved.normalizeCompatState, true);
+  assert.equal(saved.spoofOpenCode, false);
+  let resolved = store.resolvedModels()[0];
+  assert.equal(resolved.normalizeCompatState, true);
+  assert.equal(Object.keys(resolved.headers).some(k => k.toLowerCase() === 'user-agent'), false);
+  const blob = store.read().profiles[0].credentials;
+  saved = store.save({ ...saved, name: 'Edited' })[0];
+  assert.equal(saved.normalizeCompatState, true);
+  assert.equal(store.read().profiles[0].credentials, blob);
+  saved = store.save({ ...saved, normalizeCompatState: false })[0];
+  assert.equal(saved.normalizeCompatState, false);
+  assert.equal(store.resolvedModels()[0].normalizeCompatState, false);
+  assert.throws(() => store.save({ ...saved, normalizeCompatState: 'yes' }), /Client state compatibility normalization/);
+});
+
 
 test('model parameter settings validate optional ranges, preserve zero, and do not inject request JSON', t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-parameters-test-'));

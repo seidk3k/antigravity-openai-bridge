@@ -81,6 +81,7 @@ function projectProfile(input) {
     apiMode,
     enabled: safeBoolean(input.enabled, true, 'Profile enabled'),
     spoofOpenCode: safeBoolean(input.spoofOpenCode, false, 'OpenCode compatibility profile'),
+    normalizeCompatState: safeBoolean(input.normalizeCompatState, false, 'Client state compatibility normalization'),
     timeoutMs: safeTimeout(input.timeoutMs),
     // validateRelay has a strict output whitelist and only accepts loopback
     // proxy URLs without credentials, path identifiers, query or fragment.

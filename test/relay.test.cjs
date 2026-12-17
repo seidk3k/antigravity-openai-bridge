@@ -167,7 +167,7 @@ test('relay forwards the saved OpenCode compatibility User-Agent without exposin
   });
   const relay = await relayFixture(t, upstream.url, {
     credentials: () => ({ apiKey: 'fixture-key', headers: { 'User-Agent': 'opencode/2.5.1', 'x-normal': 'saved' } }) });
-  const response = await raw(relay.url + '/models', { headers: { 'user-agent': 'incoming-client' } });
+  const response = await raw(relay.url + '/models', { headers: { authorization: 'Bearer fixture-key', 'user-agent': 'incoming-client' } });
   assert.equal(response.status, 200);
   assert.equal(captured['user-agent'], 'opencode/2.5.1');
   assert.equal(captured['x-normal'], 'saved');

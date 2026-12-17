@@ -90,7 +90,7 @@ test('import copies profiles with new identities, empty keys and safe settings w
   const store = fixture(t);
   store.save({ ...profile({ name: 'Existing' }), apiKey: 'keep-local-key', headers: { 'x-private': 'keep' } });
   const before = store.read().profiles[0];
-  const source = { ...profile({ name: 'Imported' }), id: before.id, revision: 'old-revision', slot: 599, spoofOpenCode: true,
+  const source = { ...profile({ name: 'Imported' }), id: before.id, revision: 'old-revision', slot: 599, spoofOpenCode: true, normalizeCompatState: true,
     apiKey: 'do-not-copy', credentials: 'do-not-copy', credentialFormat: 'do-not-copy', keyHint: 'do-not-copy',
     hasCredentials: true, headers: { Authorization: 'do-not-copy' }, relay: { token: 'do-not-copy', headers: { Authorization: 'do-not-copy' } },
     models: [{ ...profile().models[0], id: before.models[0].id, slot: 400, apiKey: 'do-not-copy', requestJson: { secret: 'do-not-copy' } }] };
@@ -102,6 +102,7 @@ test('import copies profiles with new identities, empty keys and safe settings w
   assert.notEqual(copy.models[0].id, before.models[0].id);
   assert.equal(copy.models[0].slot, 401);
   assert.equal(copy.spoofOpenCode, true);
+  assert.equal(copy.normalizeCompatState, true);
   assert.equal(copy.keyHint, '');
   assert.deepEqual(store.unseal(copy), { apiKey: '', headers: { 'User-Agent': 'opencode/2.5.1' } });
   assert.equal(copy.models[0].temperature, 0);

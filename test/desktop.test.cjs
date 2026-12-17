@@ -12,7 +12,7 @@ const html = fs.readFileSync(path.join(desktop, 'index.html'), 'utf8');
 const renderer = fs.readFileSync(path.join(desktop, 'renderer.js'), 'utf8');
 const fixture = () => ({ id: 'p1', revision: 'r1', name: 'Example <img onerror=alert(1)>',
   baseUrl: 'https://example.invalid/v1', apiMode: 'responses', enabled: true, hasCredentials: true, keyHint: '...demo',
-  spoofOpenCode: true, timeoutMs: 120000,
+  spoofOpenCode: true, normalizeCompatState: true, timeoutMs: 120000,
   models: [{ id: 'm1', slot: 411, model: 'unknown/family', label: 'Original <b>label</b>', enabled: true,
     contextWindow: 64000, maxOutputTokens: 7000, reasoningEffort: 'high', tokenParameter: 'max_completion_tokens',
     parameterMode: 'auto', supportsImages: true, temperature: 0, topP: 0.4, presetId: 'deep' }],
@@ -104,6 +104,7 @@ test('strict model/profile projections keep values, IDs, and compatibility profi
   assert.equal(safe.models[0].id, 'm1'); assert.equal(safe.models[0].temperature, 0);
   assert.equal(safe.models[0].reasoningEffort, 'high'); assert.equal(safe.relay.forceStream, true);
   assert.equal(safe.spoofOpenCode, true); assert.equal(preset.spoofOpenCode, true);
+  assert.equal(safe.normalizeCompatState, true); assert.equal(preset.normalizeCompatState, true);
   for (const key of ['apiKey', 'headers', 'credentials', 'keyHint', 'arbitrary']) { assert.equal(safe[key], undefined); assert.equal(preset[key], undefined); }
   assert.equal(preset.id, undefined); assert.equal(preset.models[0].id, undefined); assert.equal(preset.models[0].slot, undefined);
 });
@@ -157,6 +158,7 @@ test('save sends exact model settings, revision, and compatibility profile; fail
   const ui = await load(api.bridge); await edit(ui); await ui.input('#api-key', 'DEMO-ONLY');
   await ui.submit(); assert.equal(ui.find('#profile-dialog').open, true); assert.equal(ui.find('#api-key').value, 'DEMO-ONLY');
   const input = called(api, 'save')[0][1]; assert.equal(input.revision, 'r1'); assert.equal(input.spoofOpenCode, true);
+  assert.equal(input.normalizeCompatState, true);
   assert.equal(input.models[0].id, 'm1'); assert.equal(input.models[0].maxOutputTokens, 7000); assert.equal(input.models[0].reasoningEffort, 'high');
   assert.equal(input.models[0].temperature, 0); assert.equal(input.relay.forceStream, true);
   fail = false; await ui.submit(); assert.equal(ui.find('#profile-dialog').open, false); assert.equal(ui.find('#api-key').value, '');
@@ -187,10 +189,12 @@ test('provider presets and custom presets change draft only and do not send draf
   assert.equal(ui.find('#api-key').value, 'PRIVATE'); assert.equal(ui.find('#custom-headers').value, '{"X-Private":"header-value"}');
   assert.equal(ui.find('.model-form').dataset.id, 'm1'); assert.equal(ui.find('.model-id').value, 'new-model');
   await ui.input('#opencode-profile', true, 'change');
+  await ui.input('#normalize-compat', true, 'change');
   await ui.input('#custom-preset-name', 'Safe'); await ui.click('#save-preset');
   const input = called(api, 'savePreset')[0][1]; const text = JSON.stringify(input);
   assert.doesNotMatch(text, /PRIVATE|header-value|keyHint|"id"|"slot"/);
   assert.equal(input.profile.spoofOpenCode, true);
+  assert.equal(input.profile.normalizeCompatState, true);
   assert.equal(called(api, 'save').length, 0);
   await ui.input('#preset', 'custom:custom1', 'change'); await ui.click('#remove-preset'); assert.equal(called(api, 'removePreset').length, 1);
 });

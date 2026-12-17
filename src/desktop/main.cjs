@@ -14,6 +14,7 @@ const { runDiagnostics } = require('../core/diagnostics.cjs');
 const { smartSetup } = require('../core/smart-setup.cjs');
 const { auditCompatibility } = require('../core/compatibility.cjs');
 const { diagnoseSignIn } = require('../core/login-doctor.cjs');
+const { validateValidationUrl } = require('../core/oauth-url.cjs');
 const { setContextUsageIndicator } = require('../core/native-settings.cjs');
 
 let window;
@@ -122,6 +123,12 @@ app.whenReady().then(async () => {
   });
   handle('bridge:smart-setup', input => smartSetup(input));
   handle('bridge:login-doctor', () => diagnoseSignIn());
+  handle('bridge:open-validation-url', async url => {
+    const valid = validateValidationUrl(url);
+    if (!valid) throw new Error('The verification URL is not a valid Google HTTPS URL.');
+    await shell.openExternal(valid);
+    return true;
+  });
   handle('bridge:open-support', () => shell.openExternal('https://antigravity.google/support'));
   handle('bridge:compatibility', () => auditCompatibility({ profiles: store.list() }));
   handle('bridge:enable-context', () => setContextUsageIndicator(true));

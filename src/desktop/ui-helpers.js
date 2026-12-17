@@ -27,11 +27,13 @@
   function profileInput(source, changes = {}) {
     return { ...project(source, ['id', 'revision', 'name', 'baseUrl', 'apiMode', 'enabled', 'timeoutMs']),
       spoofOpenCode: source?.spoofOpenCode === true,
+      normalizeCompatState: source?.normalizeCompatState === true,
       models: (source.models || []).map(model => modelInput(model)), relay: relayInput(source.relay), ...changes };
   }
   function presetProfile(source) {
     return { ...project(source, ['name', 'baseUrl', 'apiMode', 'enabled', 'timeoutMs']),
       spoofOpenCode: source?.spoofOpenCode === true,
+      normalizeCompatState: source?.normalizeCompatState === true,
       models: (source.models || []).map(model => modelInput(model, false)), relay: relayInput(source.relay) };
   }
   function modelValues(source = {}) {

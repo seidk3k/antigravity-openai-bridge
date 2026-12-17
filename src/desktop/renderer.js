@@ -132,6 +132,7 @@
         element('span', 'small muted', profile.keyHint ? t('savedKey', { hint: profile.keyHint }) : t('noKey')));
       if (profile.relay?.enabled) badges.append(element('span', 'pill', t('relayEnabled')));
       if (profile.spoofOpenCode === true) badges.append(element('span', 'pill', t('opencodeProfileBadge')));
+      if (profile.normalizeCompatState === true) badges.append(element('span', 'pill', t('normalizeCompatBadge')));
       title.append(badges);
       const actions = element('div', 'card-actions');
       const enabled = button(profile.enabled === false ? 'enable' : 'disable', () => void action(async () => {
@@ -367,6 +368,7 @@
     $('#timeout').value = (profile.timeoutMs ?? 180000) / 1000;
     $('#profile-enabled').checked = profile.enabled !== false;
     $('#opencode-profile').checked = profile.spoofOpenCode === true;
+    $('#normalize-compat').checked = profile.normalizeCompatState === true;
     const relay = H.relayInput(profile.relay);
     $('#relay-enabled').checked = relay.enabled;
     $('#relay-proxy-mode').value = relay.proxyMode;
@@ -404,6 +406,7 @@
       name: $('#provider-name').value.trim(), baseUrl: $('#base-url').value.trim(), apiMode: $('#api-mode').value,
       enabled: $('#profile-enabled').checked, timeoutMs: Math.round(Number($('#timeout').value) * 1000),
       spoofOpenCode: $('#opencode-profile').checked,
+      normalizeCompatState: $('#normalize-compat').checked,
       models: $$('.model-form').map(readModel),
       relay: { enabled: $('#relay-enabled').checked, proxyMode: $('#relay-proxy-mode').value,
         proxyUrl: $('#relay-proxy-url').value.trim(), timeoutMs: Math.round(Number($('#relay-timeout').value) * 1000),
@@ -632,6 +635,22 @@
       const row = element('div', 'audit-check');
       row.append(element('strong', check.status === 'warning' ? 'warning-text' : '', localized(check)), element('p', 'small', localized(check, 'message')));
       panel.append(row);
+    }
+    if (typeof state.login.validationUrl === 'string' && /^https:\/\/[^\s"'<>\\]+$/.test(state.login.validationUrl)) {
+      const validationUrl = state.login.validationUrl;
+      const box = element('div', 'audit-check');
+      box.append(element('strong', '', t('validationUrlTitle')));
+      const field = element('input');
+      field.type = 'text'; field.readOnly = true; field.value = validationUrl; field.id = 'validation-url-value';
+      field.setAttribute('aria-label', t('validationUrlTitle'));
+      const controls = element('div', 'button-row');
+      controls.append(button('copyValidationUrl', () => void action(async () => {
+        try { await navigator.clipboard.writeText(validationUrl); notify('validationUrlCopied'); }
+        catch { notify('validationUrlCopyFailed', undefined, true); }
+      })), button('openValidationUrl', () => void action(async () => { await call('openValidationUrl', validationUrl); })));
+      controls.children[1].disabled = !available('openValidationUrl');
+      box.append(field, controls, element('p', 'small muted', t('validationUrlHelp')));
+      panel.append(box);
     }
     for (const advice of state.login.actions || []) {
       panel.append(element('h4', '', localized(advice, 'title')), element('p', 'small', localized(advice, 'detail')));

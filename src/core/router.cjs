@@ -4,10 +4,11 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { once } = require('node:events');
-const { endpoint } = require('./config.cjs');
+const { endpoint, OPENCODE_USER_AGENT } = require('./config.cjs');
 const { request, decodeStream, readLimited, parseSSE } = require('./transport.cjs');
 const { systemProxy } = require('./system-proxy.cjs');
 const { compressResponsesInput } = require('./turn-guard.cjs');
+const { normalizeCompatFlags, normalizeProviderError } = require('./compat-errors.cjs');
 const { matchesModel, allocateCatalogSlots, mergeCatalog, toChatRequest, toResponsesRequest, fromChatResponse, fromResponsesResponse, StreamTranslator } = require('./protocol.cjs');
 
 const GOOGLE_CLOUD = 'https://daily-cloudcode-pa.googleapis.com';
@@ -38,7 +39,7 @@ function providerHeaders(model, body) {
     if (name.toLowerCase() === 'user-agent') continue;
     headers[name.toLowerCase()] = value;
   }
-  if (model.spoofOpenCode) headers['user-agent'] = OPENCODE_USER_AGENT;
+  if (normalizeCompatFlags(model).spoofOpenCode) headers['user-agent'] = OPENCODE_USER_AGENT;
   headers['content-length'] = String(body.length);
   return headers;
 }
@@ -65,9 +66,16 @@ async function forwardCustom(model, body, stream, res, controller, relayManager,
   try {
     const { response, names } = await providerRequest(model, body, stream, controller.signal, relayManager);
     if (response.statusCode < 200 || response.statusCode >= 300) {
+      let errorBody = '';
+      try { errorBody = (await readLimited(response, 64 * 1024)).toString('utf8'); } catch { /* Body detection is best effort. */ }
       response.destroy();
       const status = response.statusCode >= 400 && response.statusCode <= 599 ? response.statusCode : 502;
       onDiagnostic(`Custom provider returned HTTP ${response.statusCode}; stopped without retry or route changes.`);
+      const normalized = normalizeProviderError(status, errorBody, model);
+      if (normalized.code === 'location_restricted') {
+        json(res, status, { error: { code: normalized.code, reason: normalized.reason, message: `${normalized.message} (HTTP ${status})`, messageRu: normalized.messageRu } });
+        return;
+      }
       json(res, status, { error: { code: status, message: `Custom provider returned HTTP ${response.statusCode}. Check the profile URL, key, model, and quota.` } });
       return;
     }

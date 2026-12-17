@@ -370,7 +370,7 @@ test('sequence validates the final answer and stops without retrying a failed la
   assertSafe(report);
 });
 
-test('401, 403 and 429 stop at any sequence stage without reading error bodies or changing the compatibility profile', async t => {
+test('401, 403 and 429 stop at any sequence stage without reading error bodies or changing compatibility flags', async t => {
   for (const status of [401, 403, 429]) for (const failAt of [1, 2, 3]) await t.test(`${status} stage ${failAt}`, async () => {
     let calls = 0;
     let reads = 0;
@@ -434,8 +434,13 @@ test('request exceptions are sanitized and classified without replaying', async 
   const failures = [
     [{ statusCode: 401 }, 'authentication'], [{ status: 403 }, 'authentication'],
     [{ response: { statusCode: 429, body: SECRET } }, 'rate_limit'],
+    [{ statusCode: 403, body: 'unrelated denied body' }, 'authentication'],
     [{ code: 'ECONNRESET' }, 'network'], [{ code: 'ETIMEDOUT' }, 'timeout'],
     [{ name: 'AbortError' }, 'timeout'], [{ code: SECRET }, 'network'],
+    [{ statusCode: 400, body: '{"error":{"message":"User location is not supported for the API use."}}' }, 'location'],
+    [{ statusCode: 403, body: '{"error":{"reason":"unsupported_location"}}' }, 'location'],
+    [{ statusCode: 403, body: 'Your location is not eligible for this service.' }, 'location'],
+    [{ statusCode: 403, locationRestricted: true }, 'location'],
   ];
   for (const [props, category] of failures) await t.test(category, async () => {
     let calls = 0;

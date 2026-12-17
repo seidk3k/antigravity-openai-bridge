@@ -139,7 +139,7 @@ test('custom presets persist only a strict projection of safe settings and never
   const store = fixture(t);
   const input = { name: ' Team settings ', profile: profile({ id: 'profile-local-id', revision: 'old', apiKey: 'sk-private',
     credentials: 'encrypted-private', credentialFormat: 'private-format', keyHint: 'hint-private', hasCredentials: true,
-    headers: { Authorization: 'header-private' }, spoofOpenCode: true, requestJson: { key: 'extra-private' },
+    headers: { Authorization: 'header-private' }, spoofOpenCode: true, normalizeCompatState: true, requestJson: { key: 'extra-private' },
     relay: { enabled: true, proxyMode: 'custom', proxyUrl: 'http://127.0.0.1:7890', token: 'relay-private', headers: { key: 'private' } },
     models: [{ model: 'gateway-model', id: 'model-local-id', slot: 400, contextWindow: 65536, maxOutputTokens: 8192,
       parameterMode: 'manual', temperature: 0, topP: 1, presetId: 'fast', credentials: 'model-private', requestJson: { key: 'model-private' } }] }) };
@@ -154,6 +154,7 @@ test('custom presets persist only a strict projection of safe settings and never
   assert.equal(list[0].profile.models[0].temperature, 0);
   assert.equal(list[0].profile.models[0].presetId, 'fast');
   assert.equal(list[0].profile.spoofOpenCode, true);
+  assert.equal(list[0].profile.normalizeCompatState, true);
   assert.deepEqual(input, before);
   const saved = fs.readFileSync(store.file, 'utf8');
   assert.equal(saved.includes('private'), false);
