@@ -1,221 +1,830 @@
 'use strict';
 
-const $ = selector => document.querySelector(selector);
-let profiles = [];
-let editing;
-let prepared = false;
-let running = true;
-let busy = false;
-
-function element(tag, className, value) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (value !== undefined) node.textContent = value;
-  return node;
-}
-
-function notify(message, error = false) {
-  const notice = $('#notice');
-  notice.hidden = false;
-  notice.className = error ? 'error' : '';
-  notice.textContent = message;
-}
-
-async function action(fn) {
-  if (busy) return;
-  busy = true;
-  try { await fn(); }
-  catch (error) { notify(error.message, true); }
-  finally { busy = false; }
-}
-
-function render() {
-  $('#profile-count').textContent = profiles.length;
-  $('#empty').hidden = profiles.length !== 0;
-  $('#profiles').replaceChildren();
-  for (const profile of profiles) {
-    const card = element('article', 'profile-card');
-    const top = element('div', 'card-top');
-    top.append(element('div', 'provider-icon', '◈'));
-    const title = element('div', 'card-title');
-    title.append(element('h2', '', profile.name), element('p', '', `${profile.baseUrl}  ·  ${profile.apiMode === 'responses' ? 'Responses' : 'Chat Completions'}  ·  ${profile.keyHint || 'No API key'}`));
-    const buttons = element('div', 'card-actions');
-    for (const [label, fn] of [['Fetch models', () => discoverModels(profile)], ['Edit', () => openEditor(profile)], ['Delete', async () => {
-      if (window.confirm(`Delete provider "${profile.name}" and its saved key?`)) { profiles = await window.bridge.remove(profile.id); render(); }
-    }]]) {
-      const button = element('button', `small${label === 'Delete' ? ' danger' : ''}`, label);
-      button.onclick = () => action(fn);
-      buttons.append(button);
-    }
-    top.append(title, buttons);
-    if (profile.spoofOpenCode) title.append(element('span', 'pill', 'OpenCode identity'));
-    card.append(top);
-    for (const model of profile.models) {
-      const row = element('div', 'model-row');
-      const info = element('div', 'model-info');
-      info.append(element('strong', '', model.label), element('code', '', model.model));
-      row.append(info, element('span', 'small muted', `${Math.round(model.contextWindow / 1000)}k context`));
-      row.append(element('span', 'pill', profile.enabled && model.enabled ? 'Enabled' : 'Disabled'));
-      const test = element('button', 'small', 'Test');
-      test.title = 'Sends a short billable API request to this model.';
-      test.onclick = () => action(async () => {
-        test.disabled = true; test.textContent = 'Testing…';
-        try { await window.bridge.testModel(profile.id, model.id); notify(`${model.label}: connection successful.`); }
-        finally { test.disabled = false; test.textContent = 'Test'; }
-      });
-      row.append(test);
-      card.append(row);
-    }
-    $('#profiles').append(card);
-  }
-}
-
-function addModel(model = {}) {
-  const row = element('div', 'model-form');
-  row.dataset.id = model.id || '';
-  // Static template only. Provider names, model IDs, and URLs are assigned as values.
-  row.innerHTML = `<div class="form-grid"><label>Model ID<input class="model-id" required placeholder="gpt-4.1, organization/model, or local model" list="discovered-models"></label><label>Display name<input class="model-label" placeholder="Name in Antigravity"></label></div>
-    <details class="model-details"><summary>Model options</summary><div class="form-grid advanced"><label>Context window (tokens)<input class="context-window" type="number" min="4096" max="4000000" required><small>The usage meter reserves the maximum output tokens below.</small></label><label>Maximum output tokens<input class="output-tokens" type="number" min="256" required></label><label>Reasoning effort<select class="reasoning-effort"><option value="">Provider default</option><option>none</option><option>minimal</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select><small>Sent as selected; use max only when supported by your provider.</small></label><label>Chat token limit parameter<select class="token-parameter"><option value="auto">Automatic</option><option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option><option value="none">Do not send</option></select></label><label class="checkbox"><input class="supports-images" type="checkbox"> Supports image input</label><label class="checkbox"><input class="model-enabled" type="checkbox"> Enable model</label></div></details><button type="button" class="remove-model">Remove model</button>`;
-  row.querySelector('.model-id').value = model.model || '';
-  row.querySelector('.model-label').value = model.label || '';
-  row.querySelector('.context-window').value = model.contextWindow || 128000;
-  row.querySelector('.output-tokens').value = model.maxOutputTokens || 8192;
-  row.querySelector('.reasoning-effort').value = model.reasoningEffort || '';
-  row.querySelector('.token-parameter').value = model.tokenParameter || 'auto';
-  row.querySelector('.supports-images').checked = model.supportsImages === true;
-  row.querySelector('.model-enabled').checked = model.enabled !== false;
-  row.querySelector('.remove-model').onclick = () => {
-    if ($('#model-fields').children.length > 1) row.remove();
-    else { row.querySelector('.model-id').value = ''; row.querySelector('.model-label').value = ''; }
+// No provider data is ever interpreted as HTML. All I/O goes through the isolated preload.
+(() => {
+  const $ = selector => document.querySelector(selector);
+  const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+  const H = window.BridgeUI;
+  const I = window.BridgeI18n;
+  const state = {
+    profiles: [], providerPresets: [], customPresets: [], presetMap: new Map(), language: 'ru',
+    editing: null, dirty: false, busy: false, locks: new Map(), secureStorage: true,
+    version: '', supportedVersion: '', selected: new Map(), discovery: [],
+    prepared: false, preparedDir: '', plan: null, inspection: null,
+    report: null, relays: null, compatibility: null, login: null, smart: null, notice: null, formError: null,
   };
-  $('#model-fields').append(row);
-  return row;
-}
-
-function openEditor(profile = null) {
-  editing = profile;
-  $('#profile-form').reset();
-  $('#form-error').hidden = true;
-  $('#dialog-title').textContent = profile ? 'Edit provider' : 'Add provider';
-  $('#provider-name').value = profile?.name || '';
-  $('#preset').value = profile ? 'custom' : 'openai';
-  $('#base-url').value = profile?.baseUrl || 'https://api.openai.com/v1';
-  $('#api-mode').value = profile?.apiMode || 'chat';
-  $('#spoof-opencode').checked = profile?.spoofOpenCode === true;
-  $('#api-key').placeholder = profile?.keyHint ? `Saved key ${profile.keyHint} · leave blank to keep` : 'Optional for local servers';
-  $('#key-help').textContent = profile?.keyHint ? 'Leave blank to keep the saved key. Enter a new key to replace it.' : 'Encrypted with your operating system.';
-  $('#timeout').value = (profile?.timeoutMs || 180000) / 1000;
-  $('#profile-enabled').checked = profile?.enabled !== false;
-  $('#custom-headers').value = '';
-  $('#model-fields').replaceChildren();
-  for (const model of profile?.models || [{}]) addModel(model);
-  $('#profile-dialog').showModal();
-  $('#provider-name').focus();
-}
-
-function closeEditor() {
-  $('#api-key').value = '';
-  $('#custom-headers').value = '';
-  $('#profile-dialog').close();
-}
-
-async function discoverModels(profile) {
-  notify('Fetching provider model IDs…');
-  const ids = await window.bridge.listModels(profile.id);
-  if (!ids.length) { notify('The provider returned an empty model list.'); return; }
-  let list = $('#discovered-models');
-  if (!list) { list = element('datalist'); list.id = 'discovered-models'; $('#profile-form').append(list); }
-  list.replaceChildren(...ids.map(id => { const option = element('option'); option.value = id; return option; }));
-  openEditor(profile);
-  const row = addModel();
-  row.querySelector('.model-id').focus();
-  row.querySelector('.model-id').placeholder = `Choose from ${ids.length} discovered models`;
-  notify(`${ids.length} models discovered. Choose an ID in the new model row and save.`);
-}
-
-async function inspect() {
-  const info = await window.bridge.inspect($('#install-dir').value);
-  running = info.running;
-  const runtime = info.installed ? `Bridge ${info.bridgeVersion} installed` : 'Bridge not installed';
-  const upgrade = info.canUpgrade ? '\nPrepare the update, close Antigravity, restore the original and install the prepared integration. An updated Xingchi adapter also works with the existing integration.' : '';
-  $('#install-status').textContent = `Antigravity ${info.version} · ${info.supported ? 'Compatible module layout' : 'Unsupported version or modified layout'}\n${runtime} · ${running ? 'Antigravity is running.' : 'Antigravity is closed.'}${upgrade}`;
-  $('#apply').disabled = !prepared || running || info.installed || !info.supported;
-  $('#restore').disabled = !info.installed || running;
-  $('#prepare').disabled = !info.supported || (info.installed && !info.canUpgrade);
-  return info;
-}
-
-for (const button of document.querySelectorAll('.nav')) button.onclick = () => {
-  for (const nav of document.querySelectorAll('.nav')) nav.classList.toggle('active', nav === button);
-  $('#providers-page').hidden = button.dataset.page !== 'providers';
-  $('#integration-page').hidden = button.dataset.page !== 'integration';
-  if (button.dataset.page === 'integration' && $('#install-dir').value) void action(inspect);
-};
-$('#add-profile').onclick = $('#empty-add').onclick = () => openEditor();
-$('#close-dialog').onclick = closeEditor;
-$('#profile-dialog').addEventListener('cancel', () => { $('#api-key').value = ''; $('#custom-headers').value = ''; });
-$('#add-model').onclick = () => addModel();
-$('#preset').onchange = () => {
-  const preset = { openai: ['OpenAI', 'https://api.openai.com/v1'], openrouter: ['OpenRouter', 'https://openrouter.ai/api/v1'],
-    ollama: ['Ollama', 'http://localhost:11434/v1'], lmstudio: ['LM Studio', 'http://localhost:1234/v1'] }[$('#preset').value];
-  if (preset) { $('#provider-name').value = preset[0]; $('#base-url').value = preset[1]; $('#api-mode').value = 'chat'; }
-};
-$('#profile-form').onsubmit = async event => {
-  event.preventDefault();
-  $('#save-profile').disabled = true;
-  try {
-    const models = [...document.querySelectorAll('.model-form')].map(row => ({
-      id: row.dataset.id || undefined, model: row.querySelector('.model-id').value, label: row.querySelector('.model-label').value,
-      contextWindow: Number(row.querySelector('.context-window').value), maxOutputTokens: Number(row.querySelector('.output-tokens').value),
+  const t = (key, values) => I.t(state.language, key, values);
+  const available = name => typeof window.bridge?.[name] === 'function';
+  const call = (name, ...args) => {
+    if (!available(name)) throw new Error(t('unavailable'));
+    return window.bridge[name](...args);
+  };
+  function element(tag, className, value) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (value !== undefined) node.textContent = value;
+    return node;
+  }
+  function option(value, label) {
+    const node = element('option', '', label);
+    node.value = value;
+    return node;
+  }
+  function button(key, fn, className = '', values) {
+    const node = element('button', className, t(key, values));
+    node.type = 'button';
+    node.addEventListener('click', fn);
+    return node;
+  }
+  function localized(value, field = 'name') {
+    return String((state.language === 'ru' && value?.[`${field}Ru`]) || value?.[field] || '');
+  }
+  function safeMessage(value) {
+    let text = String(value || '').slice(0, 3000);
+    // Validation errors are useful, but never echo credentials entered in this window.
+    const secrets = [$('#api-key').value];
+    try { secrets.push(...Object.values(JSON.parse($('#custom-headers').value || '{}'))); } catch { /* Invalid JSON stays in the editor. */ }
+    for (const secret of secrets) if (typeof secret === 'string' && secret.length > 2) text = text.split(secret).join('[redacted]');
+    return text.replace(/\bBearer\s+[^\s,;]+/gi, 'Bearer [redacted]')
+      .replace(/\bsk-[A-Za-z0-9_-]+/g, '[redacted]')
+      .replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi, '$1[redacted]@')
+      .replace(/(https?:\/\/(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])(?::\d+)?)\/[^\s]*\/v1\b/gi, '$1/[private-route]/v1');
+  }
+  function notify(key, values, error = false, detail = '') {
+    state.notice = { key, values, error, detail };
+    renderNotice();
+  }
+  function renderNotice() {
+    const node = $('#notice');
+    node.hidden = !state.notice;
+    if (!state.notice) return;
+    node.className = state.notice.error ? 'error' : '';
+    node.textContent = `${t(state.notice.key, state.notice.values)}${state.notice.detail ? ` ${state.notice.detail}` : ''}`;
+  }
+  function lockControls() {
+    if (!state.busy) return;
+    for (const control of $$('button, input, select, textarea')) {
+      if (!state.locks.has(control)) state.locks.set(control, control.disabled);
+      control.disabled = true;
+    }
+  }
+  async function action(fn, form = false) {
+    if (state.busy) return;
+    const active = document.activeElement;
+    state.busy = true;
+    document.body.setAttribute('aria-busy', 'true');
+    lockControls();
+    try { return await fn(); }
+    catch (error) {
+      const detail = safeMessage(error?.message || t('genericError'));
+      if (form && $('#profile-dialog').open) showFormError(['actionError'], { message: detail });
+      else notify('actionError', { message: detail }, true);
+    } finally {
+      state.busy = false;
+      document.body.removeAttribute('aria-busy');
+      for (const [control, wasDisabled] of state.locks) control.disabled = wasDisabled;
+      state.locks.clear();
+      refreshControls();
+      if (active?.isConnected && !active.disabled && document.activeElement === document.body) active.focus();
+    }
+  }
+  function adoptProfiles(result) {
+    if (!Array.isArray(result)) throw new Error(t('unexpectedProfiles'));
+    state.profiles = result;
+    state.selected.clear();
+    renderProfiles();
+    renderDiagnosticSelectors();
+    renderRelays();
+  }
+  function count(value) { return new Intl.NumberFormat(state.language).format(Number(value) || 0); }
+  function displayUrl(value) {
+    try {
+      const url = new URL(value);
+      if (['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) && !['', '/', '/v1', '/v1/', '/api/v1'].includes(url.pathname)) return `${url.origin}/…`;
+      return `${url.origin}${url.pathname}`;
+    } catch { return t('urlInvalid'); }
+  }
+  function selectedFor(profile) {
+    if (!state.selected.has(profile.id)) state.selected.set(profile.id, new Set());
+    return state.selected.get(profile.id);
+  }
+  function renderProfiles() {
+    const container = $('#profiles');
+    container.replaceChildren();
+    $('#profile-count').textContent = state.profiles.length;
+    $('#empty').hidden = state.profiles.length !== 0;
+    const query = $('#profile-search').value;
+    const filter = $('#model-filter').value;
+    let matchedModels = 0;
+    let matchedProfiles = 0;
+    for (const profile of state.profiles) {
+      const models = H.visibleModels(profile, query, filter);
+      if (!models.length && (query || filter !== 'all' || profile.models?.length)) continue;
+      matchedModels += models.length;
+      matchedProfiles++;
+      const card = element('article', 'profile-card');
+      const top = element('div', 'card-top');
+      const title = element('div', 'card-title');
+      title.append(element('h2', '', profile.name));
+      title.append(element('p', '', `${displayUrl(profile.baseUrl)} · ${profile.apiMode === 'responses' ? 'Responses' : 'Chat Completions'}`));
+      const badges = element('div', 'badges');
+      badges.append(element('span', `pill ${profile.enabled === false ? 'off' : ''}`, t(profile.enabled === false ? 'disabled' : 'enabled')),
+        element('span', 'small muted', profile.keyHint ? t('savedKey', { hint: profile.keyHint }) : t('noKey')));
+      if (profile.relay?.enabled) badges.append(element('span', 'pill', t('relayEnabled')));
+      title.append(badges);
+      const actions = element('div', 'card-actions');
+      const enabled = button(profile.enabled === false ? 'enable' : 'disable', () => void action(async () => {
+        adoptProfiles(await call('save', H.profileInput(profile, { enabled: profile.enabled === false })));
+        notify('statusSaved');
+      }), 'small');
+      enabled.setAttribute('aria-pressed', String(profile.enabled !== false));
+      actions.append(enabled, button('edit', () => openEditor(profile), 'small'),
+        button('duplicate', () => void action(async () => {
+          if (!window.confirm(t('duplicateConfirm', { name: profile.name }))) return;
+          adoptProfiles(await call('duplicate', profile.id)); notify('duplicated');
+        }), 'small'), button('delete', () => void action(async () => {
+          if (!window.confirm(t('deleteConfirm', { name: profile.name }))) return;
+          adoptProfiles(await call('remove', profile.id)); notify('removed');
+        }), 'small danger'));
+      actions.children[2].disabled = !available('duplicate');
+      top.append(title, actions);
+      card.append(top);
+      const selected = selectedFor(profile);
+      const bulk = element('div', 'model-toolbar');
+      const allLabel = element('label', 'checkbox');
+      const all = element('input'); all.type = 'checkbox';
+      allLabel.append(all, element('span', '', t('selectVisible')));
+      const selectedCount = element('span', 'small muted');
+      const enable = button('enableSelected', () => void bulkEnable(profile, true), 'small');
+      const disable = button('disableSelected', () => void bulkEnable(profile, false), 'small');
+      const sync = () => {
+        all.checked = models.length > 0 && models.every(model => selected.has(model.id));
+        all.indeterminate = models.some(model => selected.has(model.id)) && !all.checked;
+        selectedCount.textContent = t('selectedCount', { count: selected.size });
+        enable.disabled = disable.disabled = !selected.size || !available('setModelsEnabled');
+      };
+      all.addEventListener('change', () => {
+        for (const model of models) all.checked ? selected.add(model.id) : selected.delete(model.id);
+        for (const input of $$('.model-select', card)) input.checked = selected.has(input.dataset.id);
+        sync();
+      });
+      bulk.append(allLabel, selectedCount, enable, disable);
+      card.append(bulk);
+      for (const model of models) {
+        const row = element('div', 'model-row');
+        const select = element('input', 'model-select'); select.type = 'checkbox'; select.dataset.id = model.id;
+        select.checked = selected.has(model.id);
+        select.setAttribute('aria-label', t('selectModel', { name: model.label || model.model }));
+        select.addEventListener('change', () => { select.checked ? selected.add(model.id) : selected.delete(model.id); sync(); });
+        const info = element('div', 'model-info');
+        info.append(element('strong', '', model.label || model.model), element('code', '', model.model));
+        const detail = element('div', 'model-meta');
+        detail.append(element('span', 'small muted', t('contextSummary', { context: count(model.contextWindow), output: count(model.maxOutputTokens) })));
+        const modelEnabled = model.enabled !== false;
+        const toggle = button(modelEnabled ? 'enabled' : 'disabled', () => void action(async () => {
+          adoptProfiles(await call('setModelsEnabled', profile.id, [model.id], !modelEnabled, profile.revision));
+          notify(profile.enabled === false ? 'bulkProviderDisabled' : 'statusSaved');
+        }), `small status-toggle ${modelEnabled ? '' : 'off'}`);
+        toggle.setAttribute('aria-label', `${t('enableModel')}: ${model.label || model.model}`);
+        toggle.setAttribute('aria-pressed', String(modelEnabled));
+        toggle.disabled = !available('setModelsEnabled');
+        detail.append(toggle);
+        if (profile.enabled === false) detail.append(element('span', 'small muted', t('providerDisabled')));
+        const test = button('test', () => {
+          selectPage('diagnostics');
+          $('#diagnostic-provider').value = profile.id;
+          renderDiagnosticModels(model.id);
+          $('#diagnostic-kind').focus();
+        }, 'small');
+        test.title = t('testTitle');
+        row.append(select, info, detail, test);
+        card.append(row);
+      }
+      sync();
+      container.append(card);
+    }
+    $('#no-results').hidden = !state.profiles.length || matchedProfiles > 0;
+    $('#profile-results').textContent = t('profileResults', { providers: matchedProfiles, models: matchedModels });
+    lockControls();
+  }
+  async function bulkEnable(profile, enabled) {
+    await action(async () => {
+      const ids = [...selectedFor(profile)];
+      if (!ids.length) return;
+      adoptProfiles(await call('setModelsEnabled', profile.id, ids, enabled, profile.revision));
+      notify(profile.enabled === false && enabled ? 'bulkProviderDisabled' : 'statusSaved');
+    });
+  }
+  function translate(root = document) {
+    for (const node of $$('[data-i18n]', root)) node.textContent = t(node.dataset.i18n);
+    for (const [attribute, dataset] of [['placeholder', 'i18nPlaceholder'], ['aria-label', 'i18nAria'], ['title', 'i18nTitle']]) {
+      for (const node of $$(`[data-${dataset.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`)}]`, root)) node.setAttribute(attribute, t(node.dataset[dataset]));
+    }
+  }
+  function renderLanguage() {
+    document.documentElement.lang = state.language;
+    translate();
+    $('#language').value = $('#editor-language').value = state.language;
+    $('#app-version').textContent = state.version ? `v${state.version}` : '';
+    $('#supported-version').textContent = state.supportedVersion || '—';
+    $('#dialog-title').textContent = t(state.editing ? 'editProvider' : 'addProvider');
+    updateDraftStatus(); updateKeyHelp(); renderPresetOptions(); updateModelHeadings();
+    for (const row of $$('.model-form')) renderModelNote(row);
+    renderNotice(); renderFormError(); renderProfiles(); renderDiagnosticSelectors(); renderReport();
+    renderInspection(); renderPlan(); renderRelays(); renderCompatibility(); renderLogin(); renderSmartPreview();
+    refreshControls(); lockControls();
+  }
+  function changeLanguage(value) {
+    if (!['ru', 'en'].includes(value) || state.busy) return;
+    state.language = value;
+    renderLanguage();
+    if (!available('setLanguage')) { notify('languageUnavailable'); return; }
+    void action(async () => {
+      try { await call('setLanguage', value); }
+      catch { notify('languageSaveFailed', undefined, true); }
+    });
+  }
+  function selectPage(page, focus = false) {
+    if ($('#profile-dialog').open) return;
+    for (const nav of $$('.nav')) {
+      nav.classList.toggle('active', nav.dataset.page === page);
+      if (nav.dataset.page === page) nav.setAttribute('aria-current', 'page'); else nav.removeAttribute('aria-current');
+    }
+    for (const name of ['providers', 'diagnostics', 'integration']) $(`#${name}-page`).hidden = page !== name;
+    if (focus) {
+      const title = $(`#${page}-title`); title.tabIndex = -1; title.focus();
+    }
+  }
+  function setupTabs(selector, panels, onSelect) {
+    const tabs = $$(selector);
+    const select = (tab, focus) => {
+      for (const item of tabs) {
+        const active = item === tab;
+        item.setAttribute('aria-selected', String(active)); item.tabIndex = active ? 0 : -1;
+        $(`#${item.getAttribute('aria-controls')}`).hidden = !active;
+      }
+      if (focus) tab.focus();
+      if (onSelect) onSelect(tab);
+    };
+    for (const tab of tabs) {
+      tab.addEventListener('click', () => select(tab, false));
+      tab.addEventListener('keydown', event => {
+        let index = tabs.indexOf(tab);
+        if (event.key === 'ArrowRight') index = (index + 1) % tabs.length;
+        else if (event.key === 'ArrowLeft') index = (index + tabs.length - 1) % tabs.length;
+        else if (event.key === 'Home') index = 0;
+        else if (event.key === 'End') index = tabs.length - 1;
+        else return;
+        event.preventDefault(); select(tabs[index], true);
+      });
+    }
+    return name => select(tabs.find(tab => tab.getAttribute('aria-controls') === `${panels}${name}`) || tabs[0], false);
+  }
+  const selectEditorTab = setupTabs('[data-editor-tab]', 'editor-');
+  setupTabs('[data-integration-tab]', 'panel-');
+  function markDirty() {
+    state.dirty = true; updateDraftStatus();
+  }
+  function updateDraftStatus() { $('#draft-status').textContent = t(state.dirty ? 'draftDirty' : 'draftClean'); }
+  function updateKeyHelp() {
+    $('#api-key').placeholder = t(state.editing?.hasCredentials || state.editing?.keyHint ? 'keyKeepPlaceholder' : 'keyNewPlaceholder');
+    $('#key-help').textContent = t(state.editing?.hasCredentials || state.editing?.keyHint ? 'keyKeepHelp' : 'keyNewHelp');
+  }
+  function updateModelHeadings() {
+    $$('.model-form').forEach((row, index) => { row.querySelector('[data-model-heading]').textContent = t('modelNumber', { number: index + 1 }); });
+  }
+  function renderModelNote(row) {
+    const note = row.querySelector('.model-note');
+    if (!row._suggestion) { note.textContent = t(row.dataset.resolved === 'true' ? 'resolvedModelValues' : row.dataset.existing === 'true' ? 'savedModelNote' : 'modelSuggestion'); return; }
+    const suggestion = row._suggestion;
+    note.textContent = `${t(suggestion.source === 'family' ? 'sourceFamily' : 'sourceGeneric')} ${localized(suggestion, 'note')}`;
+  }
+  function writeModel(row, input) {
+    const model = H.modelValues(input);
+    row.dataset.id = model.id || '';
+    row.dataset.presetId = model.presetId || '';
+    for (const [selector, key] of [['.model-id', 'model'], ['.model-label', 'label'], ['.context-window', 'contextWindow'],
+      ['.output-tokens', 'maxOutputTokens'], ['.reasoning-effort', 'reasoningEffort'], ['.token-parameter', 'tokenParameter'],
+      ['.parameter-mode', 'parameterMode'], ['.temperature', 'temperature'], ['.top-p', 'topP']]) row.querySelector(selector).value = model[key] ?? '';
+    row.querySelector('.supports-images').checked = model.supportsImages === true;
+    row.querySelector('.model-enabled').checked = model.enabled !== false;
+    row.querySelector('.model-preset').value = model.presetId || '';
+  }
+  function readModel(row) {
+    return {
+      id: row.dataset.id || undefined, model: row.querySelector('.model-id').value.trim(), label: row.querySelector('.model-label').value.trim(),
+      contextWindow: row.querySelector('.context-window').value.trim() === '' ? undefined : Number(row.querySelector('.context-window').value),
+      maxOutputTokens: row.querySelector('.output-tokens').value.trim() === '' ? undefined : Number(row.querySelector('.output-tokens').value),
       reasoningEffort: row.querySelector('.reasoning-effort').value, tokenParameter: row.querySelector('.token-parameter').value,
+      parameterMode: row.querySelector('.parameter-mode').value,
+      temperature: H.optionalNumber(row.querySelector('.temperature').value, 0, 2), topP: H.optionalNumber(row.querySelector('.top-p').value, 0, 1),
       supportsImages: row.querySelector('.supports-images').checked, enabled: row.querySelector('.model-enabled').checked,
-    }));
-    profiles = await window.bridge.save({ id: editing?.id, revision: editing?.revision, name: $('#provider-name').value, baseUrl: $('#base-url').value,
-      apiMode: $('#api-mode').value, spoofOpenCode: $('#spoof-opencode').checked, apiKey: $('#api-key').value, clearKey: $('#clear-key').checked,
-      headers: $('#custom-headers').value.trim() ? JSON.parse($('#custom-headers').value) : undefined,
-      enabled: $('#profile-enabled').checked, timeoutMs: Number($('#timeout').value) * 1000, models });
-    closeEditor(); render(); notify('Provider saved. Restart Antigravity to refresh the model list and context windows. The meter updates on the next response.');
-  } catch (error) { $('#form-error').textContent = error.message; $('#form-error').hidden = false; }
-  finally { $('#save-profile').disabled = false; }
-};
-$('#browse').onclick = () => action(async () => {
-  const directory = await window.bridge.chooseInstall();
-  if (directory) { $('#install-dir').value = directory; prepared = false; await inspect(); }
-});
-$('#install-dir').oninput = () => { prepared = false; $('#apply').disabled = true; };
-$('#inspect').onclick = () => action(inspect);
-$('#prepare').onclick = () => action(async () => {
-  notify('Preparing and verifying a separate integration archive…');
-  const plan = await window.bridge.prepare($('#install-dir').value);
-  prepared = true;
-  $('#plan').hidden = false;
-  $('#plan').textContent = `Prepared for Antigravity ${plan.version}\n${plan.directory}\n\nChanged entries:\n${plan.files.join('\n')}\n\nOriginal SHA-256: ${plan.sourceSha256}\nPrepared SHA-256: ${plan.stagedSha256}`;
-  await inspect();
-  notify(plan.upgradeFrom ? 'Update prepared from the verified backup. Close Antigravity, restore the original, check again, then install the prepared update.' : 'Integration prepared. Antigravity keeps running. Install after its work finishes and you close it.');
-});
-$('#apply').onclick = () => action(async () => {
-  const result = await window.bridge.apply();
-  if (!result.canceled) { prepared = false; await inspect(); notify('Integration installed. Open Antigravity normally and select a custom model.'); }
-});
-$('#restore').onclick = () => action(async () => {
-  const result = await window.bridge.restore($('#install-dir').value);
-  if (!result.canceled) { await inspect(); notify(prepared ? 'Original restored. You can now install the prepared update.' : 'Original Antigravity archive restored. API profiles were kept.'); }
-});
-$('#docs').onclick = () => action(() => window.bridge.openDocs());
-$('#enable-context').onclick = () => action(async () => {
-  await window.bridge.enableContextMeter();
-  notify('Context meter enabled in Antigravity. Look next to the send button; click it for token usage and capacity.');
-});
-window.addEventListener('focus', () => {
-  if (busy || $('#profile-dialog').open) return;
-  void action(async () => { profiles = (await window.bridge.initial()).profiles; render(); });
-});
-void action(async () => {
-  const initial = await window.bridge.initial();
-  profiles = initial.profiles;
-  $('#install-dir').value = initial.installDir;
-  $('#supported-version').textContent = initial.supportedVersion;
-  $('#app-version').textContent = `v${initial.version} · Experimental`;
-  if (!initial.secureStorage) notify('OS credential encryption is unavailable. Enable your system keychain before saving a provider.', true);
-  render();
-});
+      presetId: row.dataset.presetId || undefined,
+    };
+  }
+  function addModel(model = {}, existing = false) {
+    const row = $('#model-template').content.firstElementChild.cloneNode(true);
+    row.dataset.existing = String(existing);
+    writeModel(row, model); translate(row);
+    row.querySelector('.remove-model').addEventListener('click', () => {
+      if (state.busy) return;
+      if ($$('.model-form').length < 2) { showFormError(['atLeastOneModel']); return; }
+      if (!window.confirm(t('removeModelConfirm'))) return;
+      row.remove(); updateModelHeadings(); markDirty();
+    });
+    row.querySelector('.autofill-model').addEventListener('click', () => void action(async () => {
+      const id = row.querySelector('.model-id').value.trim();
+      if (!id) { showFormError(['chooseModelId']); return; }
+      if (!window.confirm(t('autofillConfirm'))) return;
+      const suggestion = await call('modelDefaults', id, $('#api-mode').value);
+      if (!suggestion?.values) throw new Error(t('unavailable'));
+      const current = readModel(row);
+      const values = H.modelValues(suggestion.values);
+      writeModel(row, { ...values, id: current.id, model: current.model, label: current.label, enabled: current.enabled, presetId: undefined });
+      row._suggestion = suggestion; renderModelNote(row); row.querySelector('details').open = true; markDirty();
+    }, true));
+    row.querySelector('.apply-model-preset').addEventListener('click', () => void action(async () => {
+      const current = readModel(row);
+      const mode = row.querySelector('.model-preset').value;
+      if (!current.model) { showFormError(['chooseModelId']); return; }
+      if (!mode) { showFormError(['chooseModeError']); return; }
+      if (!window.confirm(t('modeConfirm', { mode: t(mode === 'provider-default' ? 'providerDefault' : mode) }))) return;
+      const resolved = await call('applyModelPreset', mode, H.modelInput(current), $('#api-mode').value);
+      writeModel(row, { ...H.modelValues(resolved), id: current.id, model: current.model, label: current.label, enabled: current.enabled });
+      row._suggestion = null; row.dataset.resolved = 'true'; renderModelNote(row); row.querySelector('details').open = true; markDirty();
+      notify('appliedModelMode');
+    }, true));
+    $('#model-fields').append(row);
+    updateModelHeadings(); renderModelNote(row); refreshControls(); lockControls();
+    return row;
+  }
+  function populateFields(profile, preserveIds = false) {
+    const ids = preserveIds ? $$('.model-form').map(row => row.dataset.id) : [];
+    $('#provider-name').value = profile.name || '';
+    $('#base-url').value = profile.baseUrl || '';
+    $('#api-mode').value = profile.apiMode || 'chat';
+    $('#timeout').value = (profile.timeoutMs ?? 180000) / 1000;
+    $('#profile-enabled').checked = profile.enabled !== false;
+    const relay = H.relayInput(profile.relay);
+    $('#relay-enabled').checked = relay.enabled;
+    $('#relay-proxy-mode').value = relay.proxyMode;
+    $('#relay-proxy-url').value = relay.proxyUrl;
+    $('#relay-timeout').value = relay.timeoutMs / 1000;
+    $('#relay-force-stream').checked = relay.forceStream;
+    $('#relay-filter-placeholders').checked = relay.filterPlaceholders;
+    $('#model-fields').replaceChildren();
+    (profile.models?.length ? profile.models : [{}]).forEach((model, index) => addModel({ ...H.modelInput(model),
+      id: preserveIds ? ids[index] || undefined : model.id }, Boolean(preserveIds ? ids[index] : model.id)));
+    refreshControls();
+  }
+  function openEditor(profile = null) {
+    if (state.busy || $('#profile-dialog').open) return;
+    state.editing = profile;
+    state.dirty = false; state.smart = null; state.formError = null; state.discovery = [];
+    $('#profile-form').reset(); $('#editor-language').value = state.language; $('#preset').value = ''; $('#custom-preset-name').value = '';
+    $('#discovery-panel').hidden = true; $('#discovered-models').replaceChildren();
+    $('#api-key').value = ''; $('#custom-headers').value = ''; $('#clear-key').checked = false;
+    populateFields(profile || {}); renderPresetOptions(); updateKeyHelp(); renderSmartPreview(); renderFormError();
+    $('#dialog-title').textContent = t(profile ? 'editProvider' : 'addProvider');
+    updateDraftStatus(); selectEditorTab('connection');
+    $('#profile-dialog').showModal(); $('#provider-name').focus();
+  }
+  function closeEditor(force = false) {
+    if (state.busy && !force) return;
+    if (!force && state.dirty && !window.confirm(t('discardConfirm'))) return;
+    $('#api-key').value = ''; $('#custom-headers').value = ''; $('#clear-key').checked = false;
+    state.editing = null; state.dirty = false; state.smart = null;
+    $('#profile-dialog').close();
+  }
+  function readDraft(secrets = true) {
+    const draft = {
+      id: state.editing?.id, revision: state.editing?.revision,
+      name: $('#provider-name').value.trim(), baseUrl: $('#base-url').value.trim(), apiMode: $('#api-mode').value,
+      enabled: $('#profile-enabled').checked, timeoutMs: Math.round(Number($('#timeout').value) * 1000),
+      models: $$('.model-form').map(readModel),
+      relay: { enabled: $('#relay-enabled').checked, proxyMode: $('#relay-proxy-mode').value,
+        proxyUrl: $('#relay-proxy-url').value.trim(), timeoutMs: Math.round(Number($('#relay-timeout').value) * 1000),
+        forceStream: $('#relay-force-stream').checked, filterPlaceholders: $('#relay-filter-placeholders').checked },
+    };
+    if (secrets) {
+      draft.apiKey = $('#api-key').value;
+      draft.clearKey = $('#clear-key').checked;
+      const text = $('#custom-headers').value.trim();
+      if (text) {
+        try {
+          const headers = JSON.parse(text);
+          if (!headers || typeof headers !== 'object' || Array.isArray(headers) || Object.entries(headers).some(([key, value]) =>
+            !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key) || /^(host|content-length|connection|transfer-encoding|cookie|set-cookie|user-agent|x-client-.*|proxy-.*)$/i.test(key) ||
+            typeof value !== 'string' || /[\r\n]/.test(value))) throw new Error();
+          draft.headers = headers;
+        } catch { throw new Error(t('headersInvalid')); }
+      }
+    }
+    return draft;
+  }
+  function showFormError(keys, values) {
+    state.formError = { keys, values }; renderFormError();
+    $('#form-error').focus();
+  }
+  function renderFormError() {
+    const node = $('#form-error'); node.hidden = !state.formError;
+    node.textContent = state.formError ? state.formError.keys.map(key => t(key, state.formError.values)).join('\n') : '';
+  }
+  function validatedDraft(secrets = true) {
+    let draft;
+    try { draft = readDraft(secrets); }
+    catch (error) {
+      if (error instanceof RangeError) showFormError(['samplingInvalid']);
+      else showFormError(['actionError'], { message: safeMessage(error.message) });
+      return null;
+    }
+    const errors = H.validateDraft(draft);
+    if (errors.length) { showFormError(errors); return null; }
+    const invalid = $$('#profile-form input, #profile-form select, #profile-form textarea').find(node => !node.checkValidity());
+    if (invalid) {
+      const panel = invalid.closest('[role="tabpanel"]');
+      if (panel) selectEditorTab(panel.id.replace('editor-', ''));
+      showFormError(['invalidForm']); invalid.focus(); invalid.reportValidity(); return null;
+    }
+    return draft;
+  }
+  function renderPresetOptions() {
+    const select = $('#preset'); const previous = select.value;
+    select.replaceChildren(option('', t('presetChoose'))); state.presetMap.clear();
+    for (const [kind, items, key] of [['builtin', state.providerPresets, 'builtinPresets'], ['custom', state.customPresets, 'customPresets']]) {
+      if (!items.length) continue;
+      const group = element('optgroup'); group.label = t(key);
+      for (const preset of items) {
+        const value = `${kind}:${preset.id}`; state.presetMap.set(value, { kind, preset });
+        group.append(option(value, localized(preset)));
+      }
+      select.append(group);
+    }
+    select.value = state.presetMap.has(previous) ? previous : '';
+    renderPresetDescription(); lockControls();
+  }
+  function renderPresetDescription() {
+    const entry = state.presetMap.get($('#preset').value);
+    $('#preset-description').textContent = entry ? (entry.kind === 'custom' ? t('customPresetDescription') : localized(entry.preset, 'description')) :
+      (state.providerPresets.length ? t('autofillHelp') : t('presetUnavailable'));
+    refreshControls();
+  }
+  async function discoverModels() {
+    if (!state.editing) { showFormError(['discoverSaveFirst']); return; }
+    if (!window.confirm(t('discoverConfirm'))) return;
+    notify('discovering');
+    state.discovery = H.normalizeDiscovered(await call('listModels', state.editing.id));
+    const select = $('#discovered-model-select'); const list = $('#discovered-models');
+    select.replaceChildren(...state.discovery.map(model => option(model.id, model.id)));
+    list.replaceChildren(...state.discovery.map(model => option(model.id, model.id)));
+    $('#discovery-panel').hidden = !state.discovery.length;
+    $('#discovery-note').textContent = t('discovered', { count: state.discovery.length });
+    notify(state.discovery.length ? 'discovered' : 'discoveryEmpty', { count: state.discovery.length });
+    selectEditorTab('models'); lockControls();
+  }
+  function renderSmartPreview() {
+    const panel = $('#smart-preview'); panel.hidden = !state.smart;
+    if (!state.smart) return;
+    const content = $('#smart-preview-content'); content.replaceChildren();
+    for (const suggestion of state.smart.result.suggestions || []) {
+      content.append(element('h4', '', localized(suggestion, 'title')), element('p', 'small', localized(suggestion, 'detail')));
+    }
+    for (const warning of state.smart.result.warnings || []) content.append(element('p', 'warning-text small', localized(warning, 'message')));
+    content.append(element('pre', 'settings-preview', JSON.stringify(H.presetProfile(state.smart.proposed), null, 2)));
+  }
+  function renderDiagnosticSelectors() {
+    const select = $('#diagnostic-provider'); const old = select.value;
+    const modelId = $('#diagnostic-model').value;
+    select.replaceChildren(...state.profiles.map(profile => option(profile.id, `${profile.name}${profile.enabled === false ? ` · ${t('disabled')}` : ''}`)));
+    if (!state.profiles.length) select.append(option('', t('noProviders')));
+    if (state.profiles.some(profile => profile.id === old)) select.value = old;
+    renderDiagnosticModels(modelId); lockControls();
+  }
+  function renderDiagnosticModels(preferred) {
+    const select = $('#diagnostic-model'); const old = preferred || select.value;
+    const profile = state.profiles.find(item => item.id === $('#diagnostic-provider').value);
+    const models = profile?.models || [];
+    select.replaceChildren(...models.map(model => option(model.id, `${model.label || model.model} · ${model.model}${model.enabled === false ? ` · ${t('disabled')}` : ''}`)));
+    if (!models.length) select.append(option('', t('noModels')));
+    if (models.some(model => model.id === old)) select.value = old;
+    refreshControls(); lockControls();
+  }
+  function checkLabel(check) {
+    const key = { text: 'checkTextName', tools: 'checkToolName', tool: 'checkToolName', sequence: 'checkSequenceName',
+      'text response': 'checkTextName', 'tool call': 'checkToolName', 'follow-up answer': 'checkSequenceName', input: 'checkInputName' }[check.name.toLowerCase()];
+    return key ? t(key) : safeMessage(check.name);
+  }
+  function categoryLabel(value) {
+    const key = /auth|access|forbidden/.test(value) ? 'categoryAuth' : /rate|quota/.test(value) ? 'categoryRate' :
+      /timeout/.test(value) ? 'categoryTimeout' : /network|connect/.test(value) ? 'categoryNetwork' : /protocol|format|response/.test(value) ? 'categoryProtocol' : 'categoryOther';
+    return t(key);
+  }
+  function reportText(value) { return I.diagnosticText(state.language, String(value || '')); }
+  function renderReport() {
+    const panel = $('#diagnostic-report'); panel.replaceChildren();
+    if (!state.report) { panel.append(element('p', '', t('noReport'))); return; }
+    const saved = state.report;
+    panel.append(element('p', 'small muted', t('diagnosticSelection', { name: saved.name,
+      kind: t(`${saved.kind}Check`), time: new Intl.DateTimeFormat(state.language, { dateStyle: 'short', timeStyle: 'medium' }).format(saved.time) })));
+    if (saved.running) { panel.append(element('h2', 'spaced', t('diagnosticRunning'))); return; }
+    if (saved.error) { panel.append(element('h2', 'error-text spaced', t('diagnosticFail')), element('p', '', t('reportFailedRequest'))); return; }
+    const report = H.reportView(saved.data);
+    if (report.canceled) {
+      panel.append(element('h2', 'spaced', t('diagnosticCanceled')), element('p', '', t('diagnosticCanceledHelp')));
+      return;
+    }
+    if (report.legacy) { panel.append(element('p', 'warning-text spaced', t('diagnosticLegacy'))); return; }
+    const passed = report.ok && report.checks.length > 0 && report.checks.every(check => check.ok);
+    panel.append(element('h2', `${passed ? 'success-text' : 'error-text'} spaced`, t(passed ? 'diagnosticPass' : 'diagnosticFail')));
+    if (report.summary) panel.append(element('p', '', safeMessage(reportText(report.summary))));
+    if (!report.checks.length) { panel.append(element('p', 'warning-text', t('reportIncomplete'))); return; }
+    const wrap = element('div', 'table-scroll');
+    const table = element('table', 'diagnostic-table');
+    const head = element('thead'); const headings = element('tr');
+    for (const key of ['reportName', 'reportResult', 'reportDetails', 'reportTiming']) { const th = element('th', '', t(key)); th.scope = 'col'; headings.append(th); }
+    head.append(headings); table.append(head);
+    const body = element('tbody');
+    for (const check of report.checks) {
+      const row = element('tr'); row.append(element('td', '', checkLabel(check)), element('td', check.ok ? 'success-text' : 'error-text', t(check.ok ? 'checkPassed' : 'checkFailed')));
+      const detail = element('td');
+      if (check.status !== undefined) detail.append(element('span', 'pill', `HTTP ${check.status}`));
+      if (check.category) detail.append(element('p', 'small', `${t('reportCategory')}: ${categoryLabel(check.category)}`));
+      detail.append(element('p', 'small', safeMessage(reportText(check.message))));
+      row.append(detail, element('td', 'nowrap', check.durationMs === undefined ? '—' : t('milliseconds', { value: check.durationMs })));
+      body.append(row);
+    }
+    table.append(body); wrap.append(table); panel.append(wrap);
+  }
+  function renderInspection() {
+    const info = state.inspection;
+    if (!info) { $('#install-status').textContent = t('inspectFirst'); return; }
+    $('#install-status').textContent = `Antigravity ${info.version || '—'} · ${t(info.supported ? 'supported' : 'unsupported')}\n` +
+      `${t(info.installed ? 'bridgeInstalled' : 'bridgeNotInstalled', { version: info.bridgeVersion || '—' })}\n` +
+      `${t(info.running === false ? 'appClosed' : 'appRunning')}${info.canUpgrade ? `\n${t('upgradeAvailable')}` : ''}`;
+  }
+  function renderPlan() {
+    const panel = $('#plan'); panel.hidden = !state.plan;
+    if (!state.plan) return;
+    const plan = state.plan;
+    panel.textContent = `${t('preparedVersion', { version: plan.version })}\n${plan.directory || ''}\n\n${t('preparedEntries')}\n${(plan.files || []).join('\n')}\n\n${t('sourceHash')} ${plan.sourceSha256 || '—'}\n${t('stagedHash')} ${plan.stagedSha256 || '—'}`;
+  }
+  function canPrepare() { return Boolean(state.inspection?.supported && (!state.inspection.installed || state.inspection.canUpgrade)); }
+  function canApply() { return state.prepared && state.preparedDir === $('#install-dir').value.trim() && canPrepare() && state.inspection?.running === false; }
+  async function inspect() {
+    state.inspection = await call('inspect', $('#install-dir').value.trim()); renderInspection(); refreshControls();
+    return state.inspection;
+  }
+  function invalidatePlan() {
+    state.prepared = false; state.preparedDir = ''; state.plan = null; state.inspection = null;
+    renderPlan(); renderInspection(); refreshControls();
+  }
+  function relayFor(profile) { return state.relays?.find(item => (item.profileId || item.id) === profile.id); }
+  function relayRunning(status) { return status?.running === true || ['running', 'listening', 'ready'].includes(status?.state || status?.status); }
+  function renderRelays() {
+    const panel = $('#relay-statuses'); panel.replaceChildren();
+    if (!state.profiles.length) { panel.append(element('p', 'muted', t('relayNoProfiles'))); return; }
+    for (const profile of state.profiles) {
+      const status = relayFor(profile);
+      const row = element('div', 'relay-card');
+      const text = element('div', 'grow');
+      text.append(element('h3', '', profile.name), element('p', 'small', t(profile.relay?.enabled ? 'relayEnabled' : 'relayOff')));
+      // Only display categorical status. Never dump relay URLs, credentials, or unknown error payloads.
+      text.append(element('p', 'small muted', t(state.relays === null ? 'relayUnknown' : status?.error || status?.category ? 'relayError' : relayRunning(status) ? 'relayRunning' : 'relayStopped')));
+      const actions = element('div', 'button-row');
+      const start = button('testRelay', () => void action(async () => {
+        if (!window.confirm(t('relayTestConfirm', { name: profile.name }))) return;
+        await call('testRelay', profile.id); await refreshRelays(); notify('relayTested');
+      }), 'small');
+      start.disabled = !available('testRelay') || !profile.relay?.enabled || profile.enabled === false;
+      const stop = button('stopRelay', () => void action(async () => {
+        if (!window.confirm(t('relayStopConfirm', { name: profile.name }))) return;
+        await call('stopRelay', profile.id); await refreshRelays(); notify('relayStopDone');
+      }), 'small');
+      stop.disabled = !available('stopRelay') || !relayRunning(status);
+      actions.append(start, stop); row.append(text, actions); panel.append(row);
+    }
+    lockControls();
+  }
+  async function refreshRelays() {
+    const statuses = await call('relayStatus');
+    state.relays = Array.isArray(statuses) ? statuses : [];
+    renderRelays();
+  }
+  function renderCompatibility() {
+    const panel = $('#compatibility-report'); panel.replaceChildren();
+    if (!state.compatibility) return;
+    panel.append(element('h3', state.compatibility.ok ? 'success-text' : 'warning-text', t(state.compatibility.ok ? 'compatibilityOK' : 'compatibilityWarning')));
+    for (const check of state.compatibility.checks || []) {
+      const row = element('div', 'audit-check');
+      row.append(element('strong', check.status === 'warning' ? 'warning-text' : '', localized(check)), element('p', 'small', localized(check, 'message')));
+      panel.append(row);
+    }
+    for (const note of state.compatibility.notes || []) panel.append(element('p', 'small muted spaced', typeof note === 'string' ? I.noteText(state.language, note) : localized(note, 'message') || localized(note, 'text')));
+  }
+  function renderLogin() {
+    const panel = $('#login-report'); panel.replaceChildren();
+    if (!state.login) return;
+    panel.append(element('h3', state.login.ok ? 'success-text' : 'warning-text', t(state.login.ok ? 'loginAuditDone' : 'loginAuditWarning')));
+    for (const check of state.login.checks || []) {
+      const row = element('div', 'audit-check');
+      row.append(element('strong', check.status === 'warning' ? 'warning-text' : '', localized(check)), element('p', 'small', localized(check, 'message')));
+      panel.append(row);
+    }
+    for (const advice of state.login.actions || []) {
+      panel.append(element('h4', '', localized(advice, 'title')), element('p', 'small', localized(advice, 'detail')));
+    }
+    for (const note of state.login.notes || []) panel.append(element('p', 'small muted spaced', typeof note === 'string' ? I.noteText(state.language, note) : localized(note, 'message') || localized(note, 'text')));
+  }
+  function refreshControls() {
+    if (state.busy) return;
+    for (const [id, method] of [['import-profiles', 'importProfiles'], ['export-profiles', 'exportProfiles'], ['save-preset', 'savePreset'],
+      ['refresh-relays', 'relayStatus'], ['open-config', 'openFolder'], ['open-release', 'openFolder'],
+      ['smart-setup', 'smartSetup'], ['run-compatibility', 'compatibility'], ['run-login-doctor', 'loginDoctor'], ['open-support', 'openSupport']]) {
+      const node = $(`#${id}`); node.disabled = !available(method); node.title = available(method) ? '' : t('unavailable');
+    }
+    const entry = state.presetMap.get($('#preset').value);
+    $('#apply-provider-preset').disabled = !entry;
+    $('#remove-preset').disabled = entry?.kind !== 'custom' || !available('removePreset');
+    $('#discover-models').disabled = !state.editing || !available('listModels');
+    $('#run-diagnostics').disabled = !$('#diagnostic-model').value || !available('testModel');
+    $('#clear-report').disabled = !state.report;
+    $('#relay-proxy-url').disabled = $('#relay-proxy-mode').value !== 'custom';
+    $('#prepare').disabled = !available('prepare') || !canPrepare();
+    $('#apply').disabled = !available('apply') || !canApply();
+    $('#restore').disabled = !available('restore') || !state.inspection?.installed || state.inspection?.running !== false;
+    for (const row of $$('.model-form')) {
+      row.querySelector('.autofill-model').disabled = !available('modelDefaults');
+      row.querySelector('.apply-model-preset').disabled = !available('applyModelPreset');
+    }
+  }
+  for (const nav of $$('.nav')) nav.addEventListener('click', () => {
+    if (state.busy) return;
+    selectPage(nav.dataset.page, true);
+    if (nav.dataset.page === 'integration' && $('#install-dir').value.trim()) void action(inspect);
+  });
+  $('#language').addEventListener('change', event => changeLanguage(event.target.value));
+  $('#editor-language').addEventListener('change', event => changeLanguage(event.target.value));
+  for (const id of ['profile-search', 'model-filter']) $(`#${id}`).addEventListener('input', () => { state.selected.clear(); renderProfiles(); });
+  $('#clear-filters').addEventListener('click', () => { $('#profile-search').value = ''; $('#model-filter').value = 'all'; state.selected.clear(); renderProfiles(); });
+  $('#add-profile').addEventListener('click', () => openEditor());
+  $('#empty-add').addEventListener('click', () => openEditor());
+  $('#close-dialog').addEventListener('click', () => closeEditor());
+  $('#cancel-editor').addEventListener('click', () => closeEditor());
+  $('#profile-dialog').addEventListener('cancel', event => { event.preventDefault(); closeEditor(); });
+  $('#profile-form').addEventListener('input', event => {
+    if (state.busy || ['editor-language', 'preset', 'custom-preset-name', 'discovered-model-select'].includes(event.target.id) || event.target.matches('.model-preset')) return;
+    const row = event.target.closest('.model-form');
+    if (row && !event.target.matches('.model-label, .model-enabled')) { row.dataset.presetId = ''; row.dataset.resolved = ''; row._suggestion = null; renderModelNote(row); }
+    markDirty(); refreshControls();
+  });
+  $('#profile-form').addEventListener('change', event => {
+    if (['relay-proxy-mode'].includes(event.target.id)) refreshControls();
+  });
+  $('#add-model').addEventListener('click', () => { if (state.busy) return; const row = addModel(); markDirty(); row.querySelector('.model-id').focus(); });
+  $('#preset').addEventListener('change', renderPresetDescription);
+  $('#apply-provider-preset').addEventListener('click', () => {
+    if (state.busy) return;
+    const entry = state.presetMap.get($('#preset').value);
+    if (!entry || !window.confirm(t('applyPresetConfirm', { name: localized(entry.preset) }))) return;
+    const profile = H.presetProfile(entry.kind === 'custom' ? entry.preset.profile || {} : entry.preset);
+    populateFields(profile, true); markDirty(); state.smart = null; renderSmartPreview(); notify('presetApplied');
+  });
+  $('#save-preset').addEventListener('click', () => void action(async () => {
+    const name = $('#custom-preset-name').value.trim();
+    if (!name) { showFormError(['presetNameRequired']); return; }
+    const draft = validatedDraft(false); if (!draft) return;
+    state.customPresets = await call('savePreset', { name, profile: H.presetProfile(draft) });
+    renderPresetOptions(); notify('presetSaved');
+  }, true));
+  $('#remove-preset').addEventListener('click', () => void action(async () => {
+    const entry = state.presetMap.get($('#preset').value);
+    if (entry?.kind !== 'custom' || !window.confirm(t('presetRemoveConfirm', { name: localized(entry.preset) }))) return;
+    state.customPresets = await call('removePreset', entry.preset.id); renderPresetOptions(); notify('presetRemoved');
+  }, true));
+  $('#discover-models').addEventListener('click', () => void action(discoverModels, true));
+  $('#add-discovered').addEventListener('click', () => void action(async () => {
+    const id = $('#discovered-model-select').value;
+    if (!id) return;
+    if ($$('.model-form').some(row => row.querySelector('.model-id').value.trim() === id)) { showFormError(['alreadyModel']); return; }
+    const suggestion = available('modelDefaults') ? await call('modelDefaults', id, $('#api-mode').value) : null;
+    const row = addModel({ ...H.modelValues(suggestion?.values), model: id, label: id });
+    row._suggestion = suggestion; renderModelNote(row); markDirty();
+  }, true));
+  $('#smart-setup').addEventListener('click', () => void action(async () => {
+    const draft = readDraft(false);
+    const result = await call('smartSetup', H.presetProfile(draft));
+    if (!result?.profile) throw new Error(t('unavailable'));
+    const proposed = H.presetProfile(result.profile);
+    // Manual model values are authoritative even if an older smart helper proposes replacements.
+    proposed.models = proposed.models.map((model, index) => {
+      const current = draft.models.find(item => item.model === model.model) || draft.models[index];
+      return current?.parameterMode === 'manual' ? H.modelInput(current, false) : model;
+    });
+    state.smart = { result, proposed, snapshot: JSON.stringify(H.presetProfile(draft)) };
+    renderSmartPreview();
+  }, true));
+  $('#apply-smart-setup').addEventListener('click', () => {
+    if (state.busy || !state.smart) return;
+    let current;
+    try { current = JSON.stringify(H.presetProfile(readDraft(false))); } catch { showFormError(['smartStale']); return; }
+    if (current !== state.smart.snapshot) { showFormError(['smartStale']); return; }
+    if (!window.confirm(t('smartConfirm'))) return;
+    populateFields(state.smart.proposed, true); state.smart = null; renderSmartPreview(); markDirty(); notify('smartApplied');
+  });
+  $('#dismiss-smart-setup').addEventListener('click', () => { state.smart = null; renderSmartPreview(); });
+  $('#profile-form').addEventListener('submit', event => {
+    event.preventDefault();
+    if (state.busy) return;
+    const draft = validatedDraft(); if (!draft) return;
+    void action(async () => {
+      const result = await call('save', draft);
+      if (!Array.isArray(result)) throw new Error(t('unexpectedProfiles'));
+      closeEditor(true); adoptProfiles(result); notify('saved');
+    }, true);
+  });
+  $('#import-profiles').addEventListener('click', () => void action(async () => {
+    if (!window.confirm(t('importConfirm'))) return;
+    const result = await call('importProfiles');
+    if (result.canceled) return;
+    if (result.profiles) adoptProfiles(result.profiles);
+    else adoptProfiles((await call('initial')).profiles);
+    notify('imported');
+  }));
+  $('#export-profiles').addEventListener('click', () => void action(async () => {
+    const result = await call('exportProfiles'); if (!result.canceled) notify('exported');
+  }));
+  $('#diagnostic-provider').addEventListener('change', () => renderDiagnosticModels());
+  $('#run-diagnostics').addEventListener('click', () => void action(async () => {
+    const profile = state.profiles.find(item => item.id === $('#diagnostic-provider').value);
+    const model = profile?.models.find(item => item.id === $('#diagnostic-model').value);
+    const kind = $('#diagnostic-kind').value;
+    if (!model) return;
+    // The main process owns the mandatory native cost confirmation. Do not ask twice.
+    state.report = { name: `${profile.name} / ${model.label || model.model}`, kind, time: new Date(), running: true };
+    renderReport();
+    try { state.report.data = await call('testModel', profile.id, model.id, kind); }
+    catch { state.report.error = true; }
+    finally { state.report.running = false; renderReport(); }
+  }));
+  $('#clear-report').addEventListener('click', () => { state.report = null; renderReport(); refreshControls(); });
+  $('#browse').addEventListener('click', () => void action(async () => {
+    const directory = await call('chooseInstall');
+    if (directory) { $('#install-dir').value = directory; invalidatePlan(); await inspect(); }
+  }));
+  $('#install-dir').addEventListener('input', invalidatePlan);
+  $('#inspect').addEventListener('click', () => void action(inspect));
+  $('#prepare').addEventListener('click', () => void action(async () => {
+    await inspect(); if (!canPrepare()) throw new Error(t('unsupported'));
+    notify('prepareProgress'); state.plan = await call('prepare', $('#install-dir').value.trim());
+    state.preparedDir = $('#install-dir').value.trim(); state.prepared = true;
+    renderPlan(); await inspect(); notify('prepared');
+  }));
+  $('#apply').addEventListener('click', () => void action(async () => {
+    await inspect(); if (!canApply()) throw new Error(t('appRunning'));
+    if (!window.confirm(t('applyConfirm'))) return;
+    const result = await call('apply');
+    if (!result.canceled) { state.prepared = false; state.plan = null; renderPlan(); await inspect(); notify('installed'); }
+  }));
+  $('#restore').addEventListener('click', () => void action(async () => {
+    await inspect();
+    if (!state.inspection.installed || state.inspection.running !== false) throw new Error(t('appRunning'));
+    if (!window.confirm(t('restoreConfirm'))) return;
+    const result = await call('restore', $('#install-dir').value.trim());
+    if (!result.canceled) { await inspect(); notify('restored'); }
+  }));
+  $('#enable-context').addEventListener('click', () => void action(async () => {
+    if (!window.confirm(t('contextConfirm'))) return;
+    await call('enableContextMeter'); notify('contextEnabled');
+  }));
+  $('#docs').addEventListener('click', () => void action(() => call('openDocs')));
+  $('#open-config').addEventListener('click', () => void action(() => call('openFolder', 'config')));
+  $('#open-release').addEventListener('click', () => void action(() => call('openFolder', 'release')));
+  $('#refresh-relays').addEventListener('click', () => void action(refreshRelays));
+  $('#run-compatibility').addEventListener('click', () => void action(async () => {
+    state.compatibility = await call('compatibility'); renderCompatibility();
+  }));
+  $('#run-login-doctor').addEventListener('click', () => void action(async () => {
+    state.login = await call('loginDoctor'); renderLogin();
+  }));
+  $('#open-support').addEventListener('click', () => void action(() => call('openSupport')));
+  window.addEventListener('beforeunload', event => {
+    if (state.dirty && $('#profile-dialog').open) { event.preventDefault(); event.returnValue = ''; }
+  });
+  window.addEventListener('focus', () => {
+    if (state.busy || $('#profile-dialog').open) return;
+    void action(async () => { adoptProfiles((await call('initial')).profiles); });
+  });
+  renderLanguage();
+  void action(async () => {
+    const initial = await call('initial');
+    state.profiles = Array.isArray(initial.profiles) ? initial.profiles : [];
+    state.providerPresets = Array.isArray(initial.providerPresets) ? initial.providerPresets : [];
+    state.customPresets = Array.isArray(initial.customPresets) ? initial.customPresets : [];
+    state.language = initial.language === 'en' ? 'en' : 'ru';
+    state.version = initial.version || ''; state.supportedVersion = initial.supportedVersion || '';
+    state.secureStorage = initial.secureStorage !== false;
+    $('#install-dir').value = initial.installDir || '';
+    renderLanguage();
+    if (!state.secureStorage) notify('encryptionUnavailable', undefined, true);
+  });
+})();

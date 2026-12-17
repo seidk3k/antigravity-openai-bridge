@@ -1,19 +1,29 @@
 'use strict';
 
 const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const fs = require('node:fs');
 const path = require('node:path');
-const { ConfigStore } = require('../core/config.cjs');
+const { ConfigStore, CONFIG_DIR, atomicWrite, endpoint } = require('../core/config.cjs');
 const { createCredentialStorage } = require('../core/credentials.cjs');
 const patcher = require('../core/patcher.cjs');
 const { request, readLimited } = require('../core/transport.cjs');
-const { endpoint } = require('../core/config.cjs');
 const { providerHeaders, providerRequest } = require('../core/router.cjs');
-const { ensureResponsesAdapter } = require('../core/responses-adapter.cjs');
+const { RelayManager } = require('../core/relay-manager.cjs');
+const { providerPresets, modelDefaults, applyModelPreset, PresetStore } = require('../core/presets.cjs');
+const { runDiagnostics } = require('../core/diagnostics.cjs');
+const { smartSetup } = require('../core/smart-setup.cjs');
+const { auditCompatibility } = require('../core/compatibility.cjs');
+const { diagnoseSignIn } = require('../core/login-doctor.cjs');
 const { setContextUsageIndicator } = require('../core/native-settings.cjs');
 
 let window;
 let store;
+let relayManager;
+let presets;
 let currentPlan;
+let language = 'ru';
+const locale = (ru, en) => language === 'ru' ? ru : en;
+const preferencesPath = path.join(CONFIG_DIR, 'manager-preferences.json');
 
 if (!app.requestSingleInstanceLock()) app.quit();
 app.on('second-instance', () => { if (window) { if (window.isMinimized()) window.restore(); window.show(); window.focus(); } });
@@ -32,64 +42,151 @@ function getProfile(id) {
   return { ...profile, ...store.unseal(profile) };
 }
 
+function getResolved(id, modelId) {
+  const profile = getProfile(id);
+  const model = profile.models.find(m => m.id === modelId);
+  if (!model) throw new Error('Save the model first.');
+  return { ...profile, ...model, profileId: profile.id, profileName: profile.name };
+}
+
+async function confirm(message, detail, accept) {
+  const result = await dialog.showMessageBox(window, { type: 'question', buttons: [locale('Отмена', 'Cancel'), accept],
+    defaultId: 0, cancelId: 0, message, detail });
+  return result.response === 1;
+}
+
+function loadLanguage() {
+  try {
+    const value = JSON.parse(fs.readFileSync(preferencesPath, 'utf8'));
+    if (['ru', 'en'].includes(value.language)) language = value.language;
+  } catch { /* Default Russian; preferences are not provider configuration. */ }
+}
+
 app.whenReady().then(async () => {
   if (!app.hasSingleInstanceLock()) return;
-  try { await ensureResponsesAdapter(); }
-  catch { console.warn('The optional Responses adapter is unavailable. Open the provider settings to check its configuration.'); }
+  loadLanguage();
   store = new ConfigStore(createCredentialStorage());
-  window = new BrowserWindow({ width: 1160, height: 820, minWidth: 900, minHeight: 650,
-    backgroundColor: '#0b1019', title: 'Antigravity OpenAI Bridge', autoHideMenuBar: true,
+  presets = new PresetStore(CONFIG_DIR);
+  relayManager = new RelayManager({ directory: CONFIG_DIR, loadProfiles: () => store.list(), loadCredentials: id => {
+    const profile = store.read().profiles.find(p => p.id === id);
+    if (!profile) throw new Error('Provider profile was removed.');
+    return store.unseal(profile);
+  } });
+  window = new BrowserWindow({ width: 1260, height: 900, minWidth: 960, minHeight: 700,
+    backgroundColor: '#0b1019', title: 'Antigravity OpenAI Bridge · Local 0.2.0', autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.on('will-attach-webview', event => event.preventDefault());
+  window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   handle('bridge:initial', () => ({ profiles: store.list(), secureStorage: store.secureAvailable(),
-    installDir: patcher.discoverInstall(), version: app.getVersion(), supportedVersion: patcher.SUPPORTED_VERSIONS.join(' and ') }));
-  handle('bridge:save', input => store.save(input));
-  handle('bridge:delete', id => store.remove(id));
+    installDir: patcher.discoverInstall(), version: app.getVersion(), supportedVersion: patcher.SUPPORTED_VERSIONS.join(' / '),
+    providerPresets: providerPresets(), customPresets: presets.list(), language, runtimeVersion: patcher.RUNTIME_VERSION }));
+  handle('bridge:set-language', value => {
+    if (!['ru', 'en'].includes(value)) throw new Error('Unsupported language.');
+    language = value;
+    atomicWrite(preferencesPath, JSON.stringify({ language }, null, 2));
+    return language;
+  });
+  handle('bridge:save', async input => {
+    const result = store.save(input);
+    if (input.id) await relayManager.stop(input.id); // Only this manager's own diagnostic listener.
+    return result;
+  });
+  handle('bridge:delete', async id => { await relayManager.stop(id); return store.remove(id); });
+  handle('bridge:duplicate', (id, revision) => store.duplicate(id, revision));
+  handle('bridge:set-models-enabled', (id, models, enabled, revision) => store.setModelsEnabled(id, models, enabled, revision));
+  handle('bridge:model-defaults', (id, mode) => modelDefaults(id, mode));
+  handle('bridge:apply-model-preset', (id, model, mode) => applyModelPreset(id, model, mode));
+  handle('bridge:save-preset', input => presets.save(input));
+  handle('bridge:remove-preset', id => presets.remove(id));
+  handle('bridge:export-profiles', async () => {
+    const data = store.exportSafe(); // Strictly projected; never exports credentials or headers.
+    const result = await dialog.showSaveDialog(window, { title: locale('Экспорт профилей без ключей', 'Export profiles without keys'),
+      defaultPath: 'bridge-profiles.json', filters: [{ name: 'JSON', extensions: ['json'] }] });
+    if (result.canceled || !result.filePath) return { canceled: true };
+    atomicWrite(result.filePath, JSON.stringify(data, null, 2) + '\n');
+    return { canceled: false, path: result.filePath };
+  });
+  handle('bridge:import-profiles', async () => {
+    const result = await dialog.showOpenDialog(window, { title: locale('Импорт профилей без ключей', 'Import profiles without keys'),
+      properties: ['openFile'], filters: [{ name: 'JSON', extensions: ['json'] }] });
+    if (result.canceled || !result.filePaths[0]) return { canceled: true };
+    const file = result.filePaths[0];
+    if (fs.statSync(file).size > 1024 * 1024) throw new Error('Import exceeds the 1 MB limit.');
+    const input = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    if (!await confirm(locale('Добавить импортированные профили?', 'Add imported profiles?'),
+      locale('Существующие профили не заменяются. Ключи и заголовки не импортируются. Проверьте URL перед вводом ключа.',
+        'Existing profiles are not replaced. Keys and headers are not imported. Review provider URLs before entering a key.'), locale('Добавить', 'Add'))) return { canceled: true };
+    return { canceled: false, profiles: store.importSafe(input) };
+  });
+  handle('bridge:smart-setup', input => smartSetup(input));
+  handle('bridge:login-doctor', () => diagnoseSignIn());
+  handle('bridge:open-support', () => shell.openExternal('https://antigravity.google/support'));
+  handle('bridge:compatibility', () => auditCompatibility({ profiles: store.list() }));
   handle('bridge:enable-context', () => setContextUsageIndicator(true));
   handle('bridge:choose-install', async () => {
-    const result = await dialog.showOpenDialog(window, { title: 'Select the Antigravity installation folder', properties: ['openDirectory'] });
+    const result = await dialog.showOpenDialog(window, { title: locale('Папка установки Antigravity', 'Select the Antigravity installation folder'), properties: ['openDirectory'] });
     return result.canceled ? null : result.filePaths[0];
   });
   handle('bridge:inspect', directory => ({ ...patcher.inspect(directory), running: patcher.isAntigravityRunning() }));
   handle('bridge:prepare', directory => { currentPlan = patcher.prepare(directory); return currentPlan; });
   handle('bridge:apply', async () => {
     if (!currentPlan) throw new Error('Prepare the integration first.');
-    if (patcher.isAntigravityRunning()) throw new Error('Antigravity is running. Close it yourself after its work finishes.');
-    const result = await dialog.showMessageBox(window, { type: 'question', buttons: ['Cancel', 'Install integration'], defaultId: 0, cancelId: 0,
-      title: 'Install integration', message: 'Install the prepared integration?', detail: `Antigravity ${currentPlan.version}\n${currentPlan.installDir}\n\nThe installer saves a verified original archive for restoration. It does not launch or close Antigravity.` });
-    if (result.response !== 1) return { canceled: true };
+    if (patcher.isAntigravityRunning()) throw new Error(locale('Antigravity работает. Полностью закройте его, включая трей.', 'Antigravity is running. Exit it completely, including the tray.'));
+    if (!await confirm(locale('Установить подготовленное обновление?', 'Install the prepared integration?'),
+      `Antigravity ${currentPlan.version}\n${currentPlan.installDir}\n\n` + locale('Проверяются оригинальная резервная копия и контрольные суммы. Программа не закрывает и не запускает Antigravity.',
+        'The original backup and checksums are verified. This program does not close or launch Antigravity.'), locale('Установить', 'Install'))) return { canceled: true };
     return patcher.apply(currentPlan.directory);
   });
   handle('bridge:restore', async directory => {
-    if (patcher.isAntigravityRunning()) throw new Error('Close Antigravity yourself after its work finishes.');
-    const result = await dialog.showMessageBox(window, { type: 'question', buttons: ['Cancel', 'Restore original'], defaultId: 0, cancelId: 0,
-      message: 'Restore the original Antigravity application archive?', detail: 'Provider profiles are kept. The matching backup must pass checksum verification.' });
-    return result.response === 1 ? patcher.restore(directory) : { canceled: true };
+    if (patcher.isAntigravityRunning()) throw new Error(locale('Полностью закройте Antigravity перед восстановлением.', 'Close Antigravity completely before restoring.'));
+    if (!await confirm(locale('Вернуть оригинальное приложение?', 'Restore the original application?'),
+      locale('Интеграция моста будет удалена. Профили и беседы сохраняются. Проверяется SHA256 резервной копии.',
+        'The bridge integration will be removed. Profiles and conversations are kept. The backup SHA256 is verified.'), locale('Восстановить', 'Restore'))) return { canceled: true };
+    return patcher.restore(directory);
   });
   handle('bridge:list-models', async id => {
     const profile = getProfile(id);
-    const response = await request(endpoint(profile.baseUrl, 'models'), { method: 'GET', headers: providerHeaders(profile, Buffer.alloc(0)),
+    const route = profile.relay?.enabled ? await relayManager.ensure(profile) : {};
+    const response = await request(endpoint(route.baseUrl || profile.baseUrl, 'models'), { method: 'GET', headers: providerHeaders(profile, Buffer.alloc(0)),
       signal: AbortSignal.timeout(20000), timeoutMs: 20000 });
-    if (response.statusCode !== 200) { response.destroy(); throw new Error(`Model listing returned HTTP ${response.statusCode}. You can enter a model ID manually.`); }
+    if (response.statusCode !== 200) { response.destroy(); throw new Error(`Model listing returned HTTP ${response.statusCode}. Check access or enter a model ID manually. No retry or fallback was attempted.`); }
     const data = JSON.parse((await readLimited(response, 4 * 1024 * 1024)).toString('utf8'));
     if (!Array.isArray(data.data)) throw new Error('Provider did not return an OpenAI-compatible models list. Enter the model ID manually.');
-    return data.data.map(m => m.id).filter(id => typeof id === 'string').sort();
+    return data.data.filter(m => typeof m.id === 'string').map(m => ({ id: m.id,
+      ...(Number.isSafeInteger(m.context_window) && m.context_window >= 4096 && m.context_window <= 4000000 ? { contextWindow: m.context_window } : {}),
+      ...(Number.isSafeInteger(m.max_output_tokens) && m.max_output_tokens >= 256 && m.max_output_tokens <= 2000000 ? { maxOutputTokens: m.max_output_tokens } : {}),
+    })).sort((a, b) => a.id.localeCompare(b.id));
   });
-  handle('bridge:test-model', async (profileId, modelId) => {
-    const profile = getProfile(profileId);
-    const model = profile.models.find(m => m.id === modelId);
-    if (!model) throw new Error('Save the model first.');
-    const resolved = { ...profile, ...model, maxOutputTokens: Math.min(model.maxOutputTokens, 256) };
-    const { response } = await providerRequest(resolved, { contents: [{ role: 'user', parts: [{ text: 'Reply with OK.' }] }] }, false, AbortSignal.timeout(30000));
-    if (response.statusCode < 200 || response.statusCode >= 300) { response.destroy(); throw new Error(`Provider returned HTTP ${response.statusCode}. Check the API URL, key, model, and quota.`); }
-    const data = JSON.parse((await readLimited(response, 4 * 1024 * 1024)).toString('utf8'));
-    if (profile.apiMode === 'responses' ? !Array.isArray(data.output) || data.status === 'failed' : !data.choices?.[0]?.message) throw new Error('The provider returned an unexpected response format. Check the API mode.');
-    return { success: true };
+  handle('bridge:test-model', async (profileId, modelId, kind = 'text') => {
+    if (!['text', 'tools', 'sequence'].includes(kind)) throw new Error('Invalid diagnostic kind.');
+    if (!await confirm(locale('Запустить диагностику модели?', 'Run model diagnostics?'),
+      locale('Будет отправлено до трёх оплачиваемых API-запросов. Тестовый инструмент только возвращает число, не читает файлы и не выполняет команды.',
+        'Up to three billable API requests will be sent. The dummy tool only returns a number; it never reads files or executes commands.'), locale('Проверить', 'Run test'))) return { canceled: true, checks: [] };
+    const model = getResolved(profileId, modelId);
+    return runDiagnostics(model, { kind, requestModel: (m, body, stream, signal) => providerRequest(m, body, stream, signal, relayManager) });
   });
-  handle('bridge:open-docs', () => shell.openExternal('https://github.com/xroneyaa/antigravity-openai-bridge#readme'));
-  window.loadFile(path.join(__dirname, 'index.html'));
+  handle('bridge:relay-status', () => relayManager.status());
+  handle('bridge:test-relay', async id => {
+    const profile = store.list().find(p => p.id === id);
+    if (!profile) throw new Error('Save the profile first.');
+    if (!profile.relay?.enabled) throw new Error('Enable and save the local relay first.');
+    await relayManager.ensure(profile);
+    return relayManager.status(); // Starts only a loopback listener: no external probe.
+  });
+  handle('bridge:stop-relay', id => relayManager.stop(id));
+  handle('bridge:open-folder', key => {
+    const folder = key === 'config' ? CONFIG_DIR : key === 'release' ? path.dirname(app.getPath('exe')) : null;
+    if (!folder) throw new Error('Unknown application folder.');
+    return shell.openPath(folder);
+  });
+  handle('bridge:open-docs', () => shell.openExternal('https://github.com/seidk3k/antigravity-openai-bridge/tree/feature/bridge-020-presets-relay#readme'));
+  await window.loadFile(path.join(__dirname, 'index.html'));
+}).catch(() => {
+  dialog.showErrorBox('OpenAI Bridge', 'The manager could not start. Your saved profiles and Antigravity installation were not changed.');
+  app.quit();
 });
 
+app.on('before-quit', () => { if (relayManager) void relayManager.close(); });
 app.on('window-all-closed', () => app.quit());
