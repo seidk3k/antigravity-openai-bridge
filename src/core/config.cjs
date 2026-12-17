@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 
 const CONFIG_DIR = path.join(os.homedir(), '.antigravity-openai-bridge');
 const EFFORTS = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const MODEL_PRESETS = ['provider-default', 'fast', 'balanced', 'deep'];
 const OPENCODE_USER_AGENT = 'opencode/2.5.1';
 const RESERVED_HEADERS = /^(host|content-length|connection|transfer-encoding|cookie|set-cookie|proxy-.*)$/i;
 
@@ -59,30 +60,116 @@ function text(value, label, max = 200) {
 }
 
 function integer(value, min, max, label) {
+  if (!['number', 'string'].includes(typeof value)) throw new Error(`${label} must be an integer from ${min} to ${max}.`);
   const n = Number(value);
   if (!Number.isSafeInteger(n) || n < min || n > max) throw new Error(`${label} must be an integer from ${min} to ${max}.`);
   return n;
 }
 
+function optionalNumber(value, min, max, label) {
+  if (value === undefined || (typeof value === 'string' && !value.trim())) return undefined;
+  const n = Number(value);
+  if (!['number', 'string'].includes(typeof value) || !Number.isFinite(n) || n < min || n > max) {
+    throw new Error(`${label} must be a finite number from ${min} to ${max}, or blank.`);
+  }
+  return n;
+}
+
+function boolean(value, fallback, label) {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'boolean') throw new Error(`${label} must be a boolean.`);
+  return value;
+}
+
+function validateRelay(input) {
+  if (input === undefined) input = {};
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Relay settings must be an object.');
+  const proxyMode = input.proxyMode === undefined ? 'direct' : input.proxyMode;
+  if (!['direct', 'system', 'custom'].includes(proxyMode)) throw new Error('Invalid relay proxy mode.');
+  if (input.proxyUrl !== undefined && typeof input.proxyUrl !== 'string') throw new Error('Relay proxy URL must be a string.');
+  let proxyUrl = (input.proxyUrl ?? '').trim();
+  if (proxyUrl) {
+    let url;
+    try { url = new URL(proxyUrl); } catch { throw new Error('Use an HTTP or HTTPS loopback proxy URL without credentials, a path, a query, or a fragment.'); }
+    const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+    if (!['http:', 'https:'].includes(url.protocol) || !local || url.username || url.password ||
+        /[@?#\x00-\x20\x7f]/.test(proxyUrl) || url.pathname !== '/') {
+      throw new Error('Use an HTTP or HTTPS loopback proxy URL without credentials, a path, a query, or a fragment.');
+    }
+    proxyUrl = url.origin;
+  }
+  if (proxyMode === 'custom' && !proxyUrl) throw new Error('A custom relay proxy requires a loopback proxy URL.');
+  // Whitelist only settings: no per-request destination, headers, or relay token.
+  return {
+    enabled: boolean(input.enabled, false, 'Relay enabled'),
+    proxyMode, proxyUrl,
+    forceStream: boolean(input.forceStream, false, 'Force stream'),
+    filterPlaceholders: boolean(input.filterPlaceholders, false, 'Filter placeholders'),
+    timeoutMs: integer(input.timeoutMs === undefined ? 180000 : input.timeoutMs, 5000, 600000, 'Relay timeout'),
+  };
+}
+
 function validateModel(input, previous, slot) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Model settings must be an object.');
   const contextWindow = integer(input.contextWindow ?? 128000, 4096, 4000000, 'Context window');
   const maxOutputTokens = integer(input.maxOutputTokens ?? 8192, 256, Math.floor(contextWindow / 2), 'Output tokens');
-  const reasoningEffort = input.reasoningEffort || '';
-  const tokenParameter = input.tokenParameter || 'auto';
+  const reasoningEffort = input.reasoningEffort ?? '';
+  const tokenParameter = input.tokenParameter ?? 'auto';
+  const parameterMode = input.parameterMode === undefined ? 'auto' : input.parameterMode;
   if (!EFFORTS.includes(reasoningEffort)) throw new Error('Unsupported reasoning effort.');
   if (!['auto', 'max_tokens', 'max_completion_tokens', 'none'].includes(tokenParameter)) throw new Error('Invalid token limit parameter.');
+  if (!['auto', 'manual'].includes(parameterMode)) throw new Error('Invalid parameter mode.');
+  const presetId = input.presetId === '' ? undefined : input.presetId;
+  if (presetId !== undefined && !MODEL_PRESETS.includes(presetId)) throw new Error('Invalid model preset.');
+  const temperature = optionalNumber(input.temperature, 0, 2, 'Temperature');
+  const topP = optionalNumber(input.topP, 0, 1, 'Top P');
   return {
     id: previous?.id || crypto.randomBytes(8).toString('hex'),
     slot: previous?.slot ?? slot,
     model: text(input.model, 'Model ID', 300),
     label: text(input.label || input.model, 'Model label', 120),
-    contextWindow, maxOutputTokens, reasoningEffort, tokenParameter,
-    supportsImages: input.supportsImages === true,
-    enabled: input.enabled !== false,
+    contextWindow, maxOutputTokens, reasoningEffort, tokenParameter, parameterMode,
+    ...(temperature === undefined ? {} : { temperature }),
+    ...(topP === undefined ? {} : { topP }),
+    ...(presetId === undefined ? {} : { presetId }),
+    supportsImages: boolean(input.supportsImages, false, 'Image support'),
+    enabled: boolean(input.enabled, true, 'Model enabled'),
+  };
+}
+
+function profileSettings(input, previous) {
+  const apiMode = input.apiMode ?? 'chat';
+  if (!['chat', 'responses'].includes(apiMode)) throw new Error('Invalid API mode.');
+  return {
+    name: text(input.name, 'Profile name', 100),
+    baseUrl: normalizeBaseUrl(input.baseUrl),
+    apiMode,
+    enabled: boolean(input.enabled, true, 'Profile enabled'),
+    timeoutMs: integer(input.timeoutMs ?? 180000, 5000, 600000, 'Timeout'),
+    relay: validateRelay(input.relay === undefined ? previous?.relay : input.relay),
   };
 }
 
 const profileRevision = profile => crypto.createHash('sha256').update(JSON.stringify(profile)).digest('hex');
+const revisionError = () => new Error('This provider changed in another window. Close this editor and reopen it to load the latest settings.');
+const newId = () => crypto.randomBytes(8).toString('hex');
+
+function visibleProfiles(profiles) {
+  return profiles.map(profile => {
+    const { credentials, ...p } = profile;
+    return { ...p, relay: validateRelay(p.relay),
+      models: p.models.map(m => ({ ...m, parameterMode: m.parameterMode ?? 'auto' })),
+      keyHint: p.keyHint || '', hasCredentials: Boolean(credentials), revision: profileRevision(profile) };
+  });
+}
+
+function nextSlot(used) {
+  let slot = 400;
+  while (used.has(slot) && slot < 600) slot++;
+  if (slot >= 600) throw new Error('The bridge supports up to 200 models.');
+  used.add(slot);
+  return slot;
+}
 
 class ConfigStore {
   constructor(safeStorage, directory = CONFIG_DIR) {
@@ -115,64 +202,126 @@ class ConfigStore {
   }
 
   list() {
-    return this.read().profiles.map(profile => {
-      const { credentials, ...p } = profile;
-      return { ...p, keyHint: p.keyHint || '', hasCredentials: Boolean(credentials), revision: profileRevision(profile) };
-    });
+    return visibleProfiles(this.read().profiles);
   }
 
   save(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Profile settings must be an object.');
     const config = this.read();
     const previous = config.profiles.find(p => p.id === input.id);
     if (input.id && !previous) throw new Error('Profile no longer exists. Refresh the window.');
-    if (previous && input.revision !== profileRevision(previous)) throw new Error('This provider changed in another window. Close this editor and reopen it to load the latest settings.');
+    if (previous && input.revision !== profileRevision(previous)) throw revisionError();
+    const settings = profileSettings(input, previous);
     const used = new Set(config.profiles.filter(p => p.id !== input.id).flatMap(p => p.models.map(m => m.slot)));
     for (const m of previous?.models || []) used.add(m.slot);
     if (!Array.isArray(input.models) || input.models.length === 0) throw new Error('Add at least one model.');
     const seenIds = new Set();
     const models = input.models.map(m => {
+      if (!m || typeof m !== 'object' || Array.isArray(m)) throw new Error('Model settings must be an object.');
       const old = previous?.models.find(item => item.id === m.id);
       if (m.id && !old) throw new Error('Unknown model ID.');
       if (old && seenIds.has(old.id)) throw new Error('Duplicate model entry.');
       if (old) seenIds.add(old.id);
-      let slot = 400;
-      while (used.has(slot) && slot < 600) slot++;
-      if (!old && slot >= 600) throw new Error('The bridge supports up to 200 models.');
-      const result = validateModel(m, old, slot);
-      used.add(result.slot);
-      return result;
+      return validateModel(m, old, old ? old.slot : nextSlot(used));
     });
-    const oldSecrets = previous ? this.unseal(previous) : { apiKey: '', headers: {} };
-    const apiKey = input.clearKey ? '' : (input.apiKey?.trim() || oldSecrets.apiKey);
-    if (/[\r\n]/.test(apiKey)) throw new Error('API key contains a line break.');
-    const headers = { ...(input.headers === undefined ? oldSecrets.headers : validateHeaders(input.headers)) };
-    const spoofOpenCode = input.spoofOpenCode === undefined ? previous?.spoofOpenCode === true : input.spoofOpenCode === true;
-    if (spoofOpenCode) {
-      for (const name of Object.keys(headers)) if (name.toLowerCase() === 'user-agent') delete headers[name];
-      // Materialize the header as well, so an already installed bridge and
-      // detached adapter can use this setting without a runtime update.
-      headers['User-Agent'] = OPENCODE_USER_AGENT;
-    } else if (previous?.spoofOpenCode) {
+    if (input.spoofOpenCode === true && !previous?.spoofOpenCode) throw new Error('Client identity impersonation is not supported. Use a provider-authorized endpoint.');
+    if (input.apiKey !== undefined && typeof input.apiKey !== 'string') throw new Error('API key must be a string.');
+    if (/[\r\n]/.test(input.apiKey || '')) throw new Error('API key contains a line break.');
+    // A legacy flag may remain on disk for rollback, but is never materialized
+    // into headers or enabled on an outbound model in this build.
+    const spoofOpenCode = previous?.spoofOpenCode === true && input.spoofOpenCode !== false;
+    const credentialsUnchanged = previous && !input.clearKey && !input.apiKey?.trim() && input.headers === undefined &&
+      !(previous.spoofOpenCode && input.spoofOpenCode === false);
+    let credentialSettings;
+    if (credentialsUnchanged) {
+      // Untouched legacy ciphertext is not decrypted, resealed, or migrated.
+      credentialSettings = { credentials: previous.credentials, credentialFormat: previous.credentialFormat, keyHint: previous.keyHint || '' };
+    } else {
+      const oldSecrets = previous ? this.unseal(previous) : { apiKey: '', headers: {} };
+      const apiKey = input.clearKey ? '' : (input.apiKey?.trim() || oldSecrets.apiKey);
+      if (/[\r\n]/.test(apiKey)) throw new Error('API key contains a line break.');
+      const headers = validateHeaders(input.headers === undefined ? oldSecrets.headers : input.headers);
       for (const [name, value] of Object.entries(headers)) {
         if (name.toLowerCase() === 'user-agent' && value === OPENCODE_USER_AGENT) delete headers[name];
       }
+      credentialSettings = { credentials: this.seal({ apiKey, headers }), credentialFormat: this.safeStorage.format || 'test-storage',
+        keyHint: apiKey ? `...${apiKey.slice(-4)}` : '' };
     }
     const profile = {
-      id: previous?.id || crypto.randomBytes(8).toString('hex'),
-      name: text(input.name, 'Profile name', 100),
-      baseUrl: normalizeBaseUrl(input.baseUrl),
-      apiMode: input.apiMode === 'responses' ? 'responses' : 'chat',
-      spoofOpenCode,
-      enabled: input.enabled !== false,
-      timeoutMs: integer(input.timeoutMs ?? 180000, 5000, 600000, 'Timeout'),
-      credentials: this.seal({ apiKey, headers }),
-      credentialFormat: this.safeStorage.format || 'test-storage',
-      keyHint: apiKey ? `...${apiKey.slice(-4)}` : '',
+      id: previous?.id || newId(),
+      ...settings, spoofOpenCode,
+      ...credentialSettings,
       models,
     };
     config.profiles = config.profiles.filter(p => p.id !== profile.id).concat(profile);
     atomicWrite(this.file, JSON.stringify(config, null, 2) + '\n');
     return this.list();
+  }
+
+  duplicate(id, revision) {
+    const config = this.read();
+    const previous = config.profiles.find(p => p.id === id);
+    if (!previous) throw new Error('Profile no longer exists. Refresh the window.');
+    if (revision !== undefined && revision !== profileRevision(previous)) throw revisionError();
+    const used = new Set(config.profiles.flatMap(p => p.models.map(m => m.slot)));
+    const profile = { ...previous, id: newId(), name: `${previous.name.slice(0, 93)} (copy)`,
+      models: previous.models.map(m => validateModel(m, undefined, nextSlot(used))) };
+    // Keep the encrypted blob on this machine without ever unsealing it.
+    config.profiles.push(profile);
+    atomicWrite(this.file, JSON.stringify(config, null, 2) + '\n');
+    return this.list();
+  }
+
+  setModelsEnabled(profileId, modelIds, enabled, revision) {
+    const config = this.read();
+    const profile = config.profiles.find(p => p.id === profileId);
+    if (!profile) throw new Error('Profile no longer exists. Refresh the window.');
+    if (revision !== profileRevision(profile)) throw revisionError();
+    if (!Array.isArray(modelIds) || modelIds.length === 0 || new Set(modelIds).size !== modelIds.length ||
+        modelIds.some(id => typeof id !== 'string' || !profile.models.some(m => m.id === id))) {
+      throw new Error('Select unique model IDs belonging to this profile.');
+    }
+    if (typeof enabled !== 'boolean') throw new Error('Model enabled must be a boolean.');
+    const selected = new Set(modelIds);
+    profile.models = profile.models.map(m => selected.has(m.id) ? { ...m, enabled } : m);
+    atomicWrite(this.file, JSON.stringify(config, null, 2) + '\n');
+    return this.list();
+  }
+
+  exportSafe() {
+    return require('./transfer.cjs').exportSafe(this.read().profiles);
+  }
+
+  importSafe(document) {
+    return require('./transfer.cjs').importSafe(document, this);
+  }
+
+  // Transaction boundary used by transfer: validate and seal EVERY new profile
+  // before a single write. Never use repeated save() calls for an import.
+  _importProfiles(inputs) {
+    if (!Array.isArray(inputs)) throw new Error('Imported profiles must be an array.');
+    const config = this.read();
+    if (inputs.length === 0) return this.list();
+    const used = new Set(config.profiles.flatMap(p => p.models.map(m => m.slot)));
+    const additions = inputs.map(input => {
+      if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Profile settings must be an object.');
+      const settings = profileSettings(input);
+      if (!Array.isArray(input.models) || input.models.length === 0) throw new Error('Add at least one model.');
+      const models = input.models.map(m => validateModel(m, undefined, nextSlot(used)));
+      return { id: newId(), ...settings, spoofOpenCode: false, models };
+    });
+    // Encryption failures must also leave the existing file untouched.
+    for (const profile of additions) {
+      profile.credentials = this.seal({ apiKey: '', headers: {} });
+      profile.credentialFormat = this.safeStorage.format || 'test-storage';
+      profile.keyHint = '';
+    }
+    config.profiles.push(...additions);
+    // Also validate the result projection before committing: a malformed legacy
+    // row must not cause a post-write error that looks like a failed import.
+    const result = visibleProfiles(config.profiles);
+    atomicWrite(this.file, JSON.stringify(config, null, 2) + '\n');
+    return result;
   }
 
   remove(id) {
@@ -187,13 +336,17 @@ class ConfigStore {
     if (this.resolvedCache?.source === source) return this.resolvedCache.models;
     const models = this.read().profiles.filter(p => p.enabled).flatMap(p => {
       const secrets = this.unseal(p);
-      return p.models.filter(m => m.enabled).map(m => ({ ...m, profileId: p.id, profileName: p.name,
-        baseUrl: normalizeBaseUrl(p.baseUrl), apiMode: p.apiMode, timeoutMs: p.timeoutMs, spoofOpenCode: p.spoofOpenCode === true,
-        apiKey: secrets.apiKey, headers: validateHeaders(secrets.headers) }));
+      const headers = validateHeaders(secrets.headers);
+      for (const [name, value] of Object.entries(headers)) {
+        if (name.toLowerCase() === 'user-agent' && value === OPENCODE_USER_AGENT) delete headers[name];
+      }
+      return p.models.filter(m => m.enabled).map(m => ({ ...m, parameterMode: m.parameterMode ?? 'auto', profileId: p.id, profileName: p.name,
+        baseUrl: normalizeBaseUrl(p.baseUrl), apiMode: p.apiMode, timeoutMs: p.timeoutMs, spoofOpenCode: false,
+        relay: validateRelay(p.relay), apiKey: secrets.apiKey, headers: { ...headers } }));
     });
     this.resolvedCache = { source, models };
     return models;
   }
 }
 
-module.exports = { ConfigStore, CONFIG_DIR, OPENCODE_USER_AGENT, atomicWrite, normalizeBaseUrl, endpoint, validateHeaders, validateModel };
+module.exports = { ConfigStore, CONFIG_DIR, OPENCODE_USER_AGENT, atomicWrite, normalizeBaseUrl, endpoint, validateHeaders, validateModel, validateRelay };

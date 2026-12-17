@@ -15,3 +15,12 @@ runtime.json
 *.key
 Thumbs.db
 .DS_Store
+
+# Verified local runtime; never include binaries in a source patch
+tools/
+
+# Previous machine-specific hotfix launchers are retained locally only
+Install-hotfix.cmd
+Restore-original.cmd
+LOCAL-HOTFIX.md
+scripts/local-hotfix.cjs
