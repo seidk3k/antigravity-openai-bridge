@@ -1,376 +1,298 @@
-# Antigravity OpenAI Bridge
+# Antigravity OpenAI Bridge · seidk3k 0.2.0
 
-Use OpenAI and custom OpenAI-compatible APIs in Antigravity's native conversation
-model picker, alongside the models included with your signed-in Google account.
+**Неофициальный community-форк** проекта
+[xroneyaa/antigravity-openai-bridge](https://github.com/xroneyaa/antigravity-openai-bridge).
+Этот репозиторий: [seidk3k/antigravity-openai-bridge](https://github.com/seidk3k/antigravity-openai-bridge).
+Исходная работа и MIT copyright xroneyaa сохранены. Это не продукт Google и не
+официальная BYOK-интеграция Antigravity.
 
-The desktop manager stores provider keys, configures models, prepares the
-integration, and restores the original application when needed. Conversations,
-project access, and tool execution stay inside Antigravity.
+Мост добавляет OpenAI-совместимые API и локальные модели в **родной список моделей
+Antigravity**, рядом с моделями вашего Google-аккаунта. Беседы, доступ к проектам и
+выполнение инструментов остаются в Antigravity; Electron-менеджер хранит настройки
+провайдеров и управляет установкой интеграции.
 
-**Status:** experimental release for **Antigravity App 2.39.0 and 2.41.1 on Windows x64**.
-This is an independent interoperability project. Google does not provide an
-official OpenAI BYOK integration for the App. Other Antigravity versions and the
-older VS Code-based Antigravity IDE are not supported by this release.
+**Статус:** экспериментальная локальная версия **0.2.0**, Windows x64,
+**Antigravity App 2.39.0 и 2.41.1**. Другие версии и старый VS Code-based
+Antigravity IDE не поддерживаются. Публичный релиз 0.2.0 не опубликован; сборка
+portable EXE из исходников описана ниже. Локальные Windows-сборки не подписаны.
+Тесты на фикстурах не заменяют ручную проверку перезапуска, UI и доступа к API.
 
-## Download
+> [!WARNING]
+> **Важная несовместимость с 0.1.8:** версия 0.2.0 не отправляет старый заголовок,
+> выдающий мост за OpenCode, и не использует сохранённый `User-Agent` другого
+> клиента. Защищённый шлюз, работавший с 0.1.8, может отказать в 0.2.0. Это не
+> исправляется встроенным релеем. Используйте только разрешённый провайдером
+> клиент/API; при отказе обратитесь к провайдеру. Не меняйте маршрут или
+> идентичность для обхода ограничения.
 
-Get the portable Windows executable from
-[GitHub Releases](https://github.com/xroneyaa/antigravity-openai-bridge/releases).
-No Node.js installation is required to use the executable. Builds are unsigned.
-Compare its SHA-256 with `SHA256SUMS.txt` on the release page.
-Windows SmartScreen may show an unrecognized-app warning for the unsigned build.
-After verifying the download and checksum, use **More info → Run anyway** if you
-choose to proceed.
+## Что изменилось в этом форке
 
-## Features
+- Исправления DeepSeek/совместимых потоков из локальной базы 0.1.8: сохранение
+  текста, согласование завершённых tool calls, обработка смешанного текста и
+  инструментов, явная ошибка для пустого или reasoning-only ответа.
+- Тёмный **Material 3-inspired** интерфейс, **Русский / English**, поиск
+  провайдеров и моделей, фильтр включённых моделей и редактор с вкладками.
+- Пресеты подключения, пользовательские пресеты без секретов, режимы модели
+  **Provider default / Fast / Balanced / Deep** и необязательные параметры.
+- **Smart setup preview / Умная настройка:** локальное предложение только для
+  недостающих настроек, с просмотром и подтверждением; не сетевое обнаружение
+  возможностей и не автоматическое «исправление» рабочего профиля.
+- Безопасный импорт/экспорт настроек без API-ключей и custom headers.
+- Встроенный **per-profile loopback relay**, работающий внутри runtime
+  Antigravity: отдельный Python-процесс, открытый менеджер или задача входа в
+  Windows для него не нужны.
+- Явные оплачиваемые проверки API и отдельные локальные проверки совместимости
+  и признаков сбоя входа, работающие только на чтение.
 
-- OpenAI and custom OpenAI-compatible base URLs, including API path prefixes.
-- Chat Completions and Responses API modes.
-- Multiple provider profiles, API keys, and models at the same time.
-- Native model selection, streaming text, and native function/tool calls.
-- Per-model context window, output limit, reasoning effort, and image input.
-- Optional encrypted custom headers, for gateways that need additional headers.
-- Per-provider OpenCode identity checkbox for gateways with a client filter.
-- Live activation of Antigravity's native context meter, without restarting it.
-- Provider model discovery and an explicit connection test.
-- Windows CurrentUser DPAPI encryption for keys and custom headers.
-- Separate preparation, checksum-verified installation, and original restoration.
-- Preparation while Antigravity is running; installation and restoration require
-  you to close it yourself. The manager never terminates Antigravity processes.
+История и ограничения миграции: [CHANGELOG.md](CHANGELOG.md).
 
-## Screenshots
+## Два независимых аккаунта и бюджета
 
-The desktop manager with a synthetic example profile:
-
-![Provider manager](docs/screenshots/providers.png)
-
-A local test model in Antigravity's native picker alongside the built-in models
-and the existing Google AI Pro plan:
-
-![Native Antigravity model picker](docs/screenshots/native-picker.png)
-
-## How the two accounts work together
-
-| Selected model | Destination | Authentication and billing |
+| Выбранная модель | Куда идёт запрос | Авторизация и оплата |
 | --- | --- | --- |
-| Built-in Google/partner model | Google's original endpoints | Your existing Antigravity sign-in and plan, including Google AI Pro where eligible |
-| Model added in the bridge | Its configured API endpoint | That provider's API key and API account |
+| Встроенная Google/partner-модель | Исходный сервис Google | Штатный вход и доступный план Antigravity |
+| Модель из профиля моста | Настроенный API провайдера | API-ключ и баланс этого провайдера |
 
-Google sign-in is managed by Antigravity. The bridge does not import, export,
-replace, or manage Google credentials. It does not change plan entitlements or
-Google quotas. A Google AI Pro subscription does not pay for OpenAI API usage;
-ChatGPT subscriptions also do not include OpenAI API billing.
+Подписка Google не оплачивает сторонние API. Подписка ChatGPT также не равна
+OpenAI API billing. Мост не переключает Google-аккаунты и не объединяет квоты.
+Он не импортирует и не заменяет Google credentials, OAuth state или cookie,
+не меняет регион, права доступа, тариф, доступность моделей или лимиты аккаунта.
 
-The project supports **a signed-in Google account and API profiles concurrently**.
-It does not add a Google multi-account switcher or pool account quotas.
+## Быстрый старт
 
-## Quick start
+1. Запустите менеджер и выберите **Добавить провайдера / Add provider**.
+2. Выберите подходящий пресет или задайте **Upstream Base URL**, режим
+   **Chat Completions** либо **Responses** и свой API-ключ. У локального сервера
+   ключ может не требоваться. Base URL должен содержать API-префикс; пути
+   завершения запросов мост добавляет сам. HTTPS обязателен, кроме HTTP на localhost.
+3. Добавьте **точный model ID** и отображаемое имя. Сверьте контекст, лимит вывода,
+   поддержку изображений и reasoning с документацией вашего провайдера.
+4. Сохраните профиль. При желании откройте **Диагностика / Diagnostics** и
+   подтвердите тест. Это реальные API-запросы, они могут оплачиваться.
+5. Откройте **Интеграция / Integration → Установка / Installation**. Проверьте
+   выбранную установку Antigravity и нажмите **Подготовить интеграцию / Prepare**.
+   Создаются отдельный архив и план; запущенное приложение не заменяется.
+6. Дождитесь завершения текущих задач и **самостоятельно полностью закройте
+   Antigravity**, включая трей. Менеджер не завершает процессы за вас.
+7. Нажмите **Проверить / Check**, затем **Установить подготовленную интеграцию /
+   Install prepared integration**. Проверьте каталог в диалоге подтверждения.
+8. Откройте Antigravity обычным способом и выберите свою модель в списке беседы.
+   Для использования плана Google выбирайте встроенную модель.
 
-1. Open **Antigravity OpenAI Bridge** and select **Add provider**.
-2. Enter a provider name, base URL, and API key. Local servers can use no key.
-3. Choose the API mode and add the exact upstream model ID. Set a display name
-   for Antigravity's model picker.
-4. Save the provider. Optionally select **Test** to send a short API request.
-   This request may be billed by the provider.
-5. Open **Integration**, check the detected Antigravity installation, and select
-   **Prepare integration**. This creates a separate archive and a reviewable plan.
-6. Let active Antigravity tasks finish, then close Antigravity yourself.
-7. Select **Check**, then **Install prepared integration**. Confirm the target
-   directory in the installation dialog.
-8. Open Antigravity normally and choose your custom model in the conversation
-   model picker. Choose a built-in model whenever you want to use your Google plan.
+После изменения состава моделей или настроек релея перезапустите Antigravity.
+Новая беседа помогает загрузить обновлённые лимиты модели без старого состояния.
+Не устанавливайте подготовленный архив после обновления Antigravity: проверьте
+версию и подготовьте интеграцию заново.
 
-### Updating an existing integration
+## Модели, пресеты и параметры
 
-Open the latest manager and select **Integration → Prepare integration**. The
-manager stages the update from the checksum-verified original backup while
-Antigravity can still be open. When ready, close Antigravity yourself, select
-**Restore original**, check the installation again, and install the prepared
-update. Reopen Antigravity and start a new conversation to load the new model
-limits. Existing conversation and provider data are not overwritten.
+Встроенные шаблоны подключения: OpenAI Responses, OpenAI Chat, общий
+OpenAI-compatible Chat, DeepSeek Chat, OpenRouter, Ollama и LM Studio. Это
+отправные настройки, а не гарантия наличия модели, её цены или возможностей.
+Для шлюза используйте model ID именно из его документации.
 
-Restart Antigravity after adding or removing model entries so its cached model
-picker and context settings refresh. Provider URL/key changes are read for
-subsequent requests; an already running request retains its original configuration.
+- **Fetch saved provider models** — отдельный явный запрос списка моделей
+  сохранённого провайдера. Наличие ID в списке не доказывает контекст, image input
+  или tool/reasoning support. Несохранённые изменения редактора не тестируются.
+- **Smart setup preview** не делает сетевых запросов и ничего не сохраняет.
+  Существующие явные параметры модели сохраняются; дополняются пустые поля,
+  предлагаются допустимый режим/таймаут, если они не заданы или некорректны.
+  URL и маршрут не меняются. Применение предложения и сохранение профиля —
+  отдельные действия.
+- **Autofill suggestions** и режим модели применяются только по вашему явному
+  действию и могут изменить параметры редактируемой модели. Смена ID, языка или
+  API mode сама по себе не переписывает значения.
+- Консервативное предложение по умолчанию — **32 768 токенов контекста** и
+  **4 096 токенов вывода**. Это рабочие бюджеты, **не обнаруженные лимиты**.
+  Для неизвестных моделей не предполагаются reasoning и image capabilities.
+- Режимы Fast / Balanced / Deep задают бюджеты вывода и, только для распознанных
+  подходящих reasoning-семейств, уровень effort. Названия не гарантируют скорость,
+  качество или поддержку параметров вашим API.
 
-## Provider examples
-
-| Provider | Base URL | API mode | Model ID |
-| --- | --- | --- | --- |
-| OpenAI | `https://api.openai.com/v1` | Chat Completions or Responses | An exact model ID available to your API account |
-| OpenRouter | `https://openrouter.ai/api/v1` | Chat Completions | The provider/model ID shown by OpenRouter |
-| Ollama | `http://localhost:11434/v1` | Chat Completions | The exact name of a model you have pulled |
-| LM Studio | `http://localhost:1234/v1` | Chat Completions | A loaded model's API identifier |
-| Hosted gateway | `https://gateway.example/openai/v1` | Its supported API mode | Its exact deployment/model ID |
-
-The bridge appends `/chat/completions`, `/responses`, or `/models` to the base URL.
-It also accepts a pasted full completion URL and removes the operation suffix.
-Keep prefixes such as `/api/v1` or `/openai/v1` intact.
-
-HTTPS is required for remote APIs. HTTP is supported on `localhost`, `127.0.0.1`,
-and `::1`. TLS verification stays enabled; Windows PowerShell 5.1 is required for
-OS encryption and is included with supported Windows installations.
-
-### Model settings
-
-- **Context window:** the actual context capacity of the upstream model. The
-  output limit must be no more than half the context window for this integration.
-  The picker, context meter, and compaction/checkpoint budget follow this setting
-  after refreshing the model catalog and starting a new conversation.
-  Antigravity reserves the configured maximum output from the prompt capacity
-  shown in the context meter. For example, a 1,050,000-token total window with a
-  128,000-token output limit shows up to 922,000 prompt tokens.
-- **Maximum output tokens:** caps each generation. Start with 8192 if supported.
-- **Reasoning effort:** leave on **Provider default** unless your API supports the
-  selected value. Includes **max**, which is sent literally as `max` in both API
-  modes. Providers differ in accepted values; `max` does not silently become
-  `xhigh`.
-- **Chat token limit parameter:** automatic mode uses `max_completion_tokens` for
-  GPT-5 and o-series names, and `max_tokens` otherwise. Override it for gateways
-  with different requirements. Responses uses `max_output_tokens`.
-- **Supports image input:** enable only for a vision-capable upstream model.
-- **Custom headers:** enter a JSON object. Values are encrypted together with the
-  API key. Leave the field blank while editing to preserve saved headers; enter
-  `{}` to clear them. `Authorization` can be overridden for custom auth schemes.
-- **Identify as OpenCode:** check this in the provider form to send
-  `User-Agent: opencode/2.5.1` to that provider, for model discovery, connection
-  tests, chat, and tool calls. It overrides a custom User-Agent while enabled.
-  Other headers and providers keep their own settings. The header is stored with
-  encrypted credentials so this also works with an existing installed bridge.
-
-### Context usage inside Antigravity
-
-Open **Integration → Enable context meter** in the manager while Antigravity is
-running. This turns on its native **Context and quota indicator** setting live,
-without a server restart, archive change, or conversation reload. You can also
-enable it in Antigravity under **Settings → Appearance → Chat Layout**.
-
-The ring next to the send button shows how full the current conversation's
-context is. Click it for the percentage, used tokens versus capacity, and the
-instructions/conversation/free breakdown. The values are Antigravity's context
-estimates and update as requests complete, including after compaction. They are
-not cumulative API billing totals. A conversation needs context usage data
-before the indicator appears; an empty new conversation may show no ring yet.
-
-The manager uses Antigravity's authenticated local settings API to change only
-this preference. Its other appearance, tool-permission, and account settings are
-preserved. The existing integration supports the meter and manager additions.
-
-To update an older installation's per-model checkpoint/compaction budget, prepare
-the new integration, close Antigravity, select **Restore original**, recheck the
-installation, and install the prepared integration. The verified original backup
-is used to stage the update; conversation data is not changed. After reopening
-Antigravity, start a new conversation with the custom model and verify capacity
-after its first completed response.
-
-## Chats and tools
-
-This integration routes the selected model's inference requests. The Antigravity
-agent still owns the conversation, workspace, file operations, terminal tools,
-approvals, and tool result history. The bridge translates tool definitions, tool
-call IDs, JSON arguments, and results between the native and provider formats.
-
-Tool quality depends on the chosen model. Use an upstream model with reliable
-native function calling for coding tasks. The bridge does not turn ordinary text
-that happens to look like a command into a tool call, and it does not execute
-commands itself or relax Antigravity's permission settings.
-
-Start a new conversation when first switching an existing complex agent session
-to a different provider. Provider-specific reasoning and attachment formats may
-not transfer perfectly between models.
-
-## Storage and privacy
-
-The manager uses:
-
-```text
-%USERPROFILE%\.antigravity-openai-bridge\
-  config.json       Provider/model metadata and encrypted credentials
-  staging\          Prepared archives and installation plans
-  runtime.json      Runtime version, process ID, and start time
-```
-
-Keys and custom header values use **Windows CurrentUser DPAPI**, shared safely
-between the manager and Antigravity under the same Windows user. The bridge does
-not use either application's Chromium encryption master key. Secrets are passed
-to the Windows encryption helper through stdin rather than command-line arguments
-or temporary plaintext files. Credentials are cached in runtime memory until
-configuration changes or the application closes.
-
-Each custom request gets newly constructed provider headers. Google authorization
-and Google project metadata are not forwarded to custom providers. Native Google
-requests continue to Google's fixed original destinations. API redirects are not
-followed, and custom failures never trigger a silent paid-provider fallback.
-
-The local router binds to `127.0.0.1` on a random port with a random per-launch URL
-token. It rejects browser-origin requests. It exposes no public configuration or
-secret-reading API. The bridge does not save prompts or response bodies to logs.
-
-Your selected provider receives the model context Antigravity sends, including
-instructions and tool results. Choose providers accordingly. Never publish your
-local config or prepared archives; the latter contain locally installed Google
-application code and are intentionally excluded from Git.
-
-## Installation changes and recovery
-
-The installer modifies **only `resources/app.asar`** in the selected installation.
-It adds the bridge runtime and two narrow startup hooks in
-`dist/languageServer.js`. The original language server binary, application
-executable, Google sign-in files, conversation databases, and project files are
-not patched. Unpacked archive entries and original integrity records are preserved.
-
-Installation requires the supported version and expected original module anchors.
-It verifies source/staged SHA-256 checksums, saves the original archive, and
-rechecks that Antigravity is closed immediately before replacement. A modified
-source or backup causes installation/restoration to stop.
-
-Backups are stored next to the original application:
-
-```text
-<Antigravity>\resources\openai-bridge-backup-<hash>\
-  app.asar
-  receipt.json
-```
-
-To remove the integration, close Antigravity, open **Integration**, and select
-**Restore original**. API profiles are retained. The original archive must match
-the receipt before it is restored. The manager does not overwrite a newer or
-externally modified Antigravity installation with an old backup.
-
-Antigravity updates may replace the modified archive. Check compatibility after
-an update; a different version needs a compatible bridge release. There is no
-background repatching task or update blocker.
-
-If encrypted custom profiles cannot be read, the bridge keeps the original Google
-route available and omits unavailable custom models. Re-enter the affected API
-credentials in the manager. The encrypted file is bound to your Windows user.
-
-## Current limitations
-
-- Windows x64 and Antigravity **App 2.39.0 and 2.41.1**. Remote SSH/WSL agent hosts,
-  cloud agents, mobile, CLI, and the separate Antigravity IDE are not supported.
-- Native integration depends on private protocol behavior and may change with
-  Antigravity updates. The initial release remains experimental.
-- The bridge handles standard Chat Completions/Responses text, images, and native
-  JSON function calls. Proprietary provider extensions, audio/video input,
-  provider-hosted tools, and arbitrary file-reference formats are not supported.
-- Attach files using Antigravity's normal file tools. The bridge does not download
-  arbitrary attachment URLs or read local `file://` references itself.
-- Custom models have their own provider limits and billing. Antigravity's native
-  quota display remains about your Google plan.
-- `/models` discovery is optional. Gateways without that endpoint can still work
-  with manually entered model IDs.
-- The manager never selects a backup provider or retries billable generation
-  automatically. Authentication, quota, timeout, and transport failures are explicit.
-
-## Troubleshooting
-
-| Symptom | Check |
+| Настройка | Значение |
 | --- | --- |
-| Install button is disabled | Finish active tasks, close Antigravity yourself, and select **Check**. |
-| Unsupported version/layout | This release targets App 2.39.0 and 2.41.1. Do not force a patch onto another build. |
-| Custom model is missing | Confirm provider/model are enabled, check integration status, then restart Antigravity. |
-| HTTP 401/403 from provider | Replace the API key, check required headers, and verify model access. |
-| HTTP 404 from provider | Check the exact model ID and base URL prefix. |
-| Context meter shows a smaller window | Start a new chat after updating the integration. Existing conversations retain their checkpoint settings; verify again after the new chat's first response. |
-| Provider rejects a parameter | Use its supported API mode, reasoning effort, and token limit parameter. |
-| Empty or truncated response | Increase the output limit within the real model context budget. |
-| Tool history mismatch | Start a new conversation after switching providers. |
-| Google models fail too | Restore the original archive to isolate a Google/account/network issue from the bridge. |
-| Windows encryption error | Use the same Windows account and re-enter the affected profile. No plaintext fallback is used. |
+| Context window | Полный рабочий бюджет контекста; влияет на родной планировщик/индикатор |
+| Maximum output tokens | Резерв вывода; не более половины заданного контекста |
+| Temperature / Top P | Необязательны: пустое поле означает не отправлять настройку профиля, а не ноль |
+| Reasoning effort | Пусто — default провайдера; остальные значения требуют его поддержки |
+| Chat token limit parameter | Auto, `max_tokens`, `max_completion_tokens` либо не отправлять |
+| Auto / Manual | Auto может опустить sampling при reasoning; Manual явно отправляет выбранные значения |
+| Image input | Включайте только при подтверждённой поддержке API и модели |
 
-### Gateways that require a coding-client header and streaming
+Auto меняет состав отправляемых необязательных параметров, а не сохранённые
+видимые значения. Manual не делает неподдерживаемые сочетания допустимыми.
+Произвольный request JSON не добавляется. Пользовательский пресет сохраняет
+настройки подключения, моделей и релея, **но не ключи, заголовки или локальные ID**.
 
-For the Xingchi endpoint tested with this bridge, the working settings were
-Responses API, model ID `gpt-6.1-sol`, and **Identify as OpenCode** enabled in the
-provider form. The equivalent custom header is
-`{"User-Agent":"opencode/2.5.1"}`. This
-identifies requests as OpenCode for that gateway's client filter; the bridge still
-uses Antigravity's conversation and tool flow. Provider policies and accepted
-client versions can change.
+Родной индикатор контекста включается в Integration. Он показывает бюджет после
+резерва максимального вывода, а не обязательно полный context window. Это не
+проверка фактических ограничений upstream API.
 
-That endpoint also rejected non-streaming Responses requests. Antigravity uses
-those for context compaction, so headers alone were insufficient for long chats.
-An optional local adapter requests a stream from the provider and assembles the
-completed response for native non-streaming callers. Streamed chat and tool events
-pass through without changing their protocol. This works with an already running
-Antigravity and does not require modifying its installed archive again.
+### DeepSeek: текст, reasoning и инструменты
 
-From a source checkout, enable the adapter for the profile's ID in the local
-`config.json`:
+Для совместимого Chat API мост сохраняет `reasoning_content` в истории
+assistant/tool turns, не смешивая его с обычным текстом. Потоковый переводчик
+сохраняет текстовые дельты, собирает аргументы и ID инструментов и передаёт
+завершённые вызовы в родные инструменты Antigravity. Неполный поток, пустой ответ
+или только reasoning не выдаются за успешный итоговый ответ.
 
-```powershell
-node scripts/responses-adapter.cjs YOUR_PROFILE_ID
-node scripts/responses-adapter.cjs --install-startup
-```
+Это исправление протокола, а не доступ к новой модели. Мост не делает
+автоматический Continue, не повторяет генерацию и не переключает Chat/Responses
+после ошибки. Не переводите рабочий Responses-профиль на Chat без отдельного
+подтверждения совместимости разрешённым API. Реальное выполнение команд/файловых
+инструментов по-прежнему контролирует Antigravity, а не релей.
 
-The second command registers a per-user Windows sign-in entry named
-`AntigravityOpenAIResponsesAdapter`; it requires no administrator privileges.
-The helper and its state stay in `%USERPROFILE%\.antigravity-openai-bridge\`.
-Its HTTP endpoint binds only to `127.0.0.1`, uses a random URL token, rejects
-browser-origin requests, and requires the profile's provider authorization.
-Credentials remain encrypted with DPAPI. Neither requests nor response bodies
-are saved to its status file. Only one profile can use this optional adapter.
+## Встроенный релей и сеть
 
-The profile's base URL becomes a local adapter URL. Its original upstream URL is
-kept in `responses-adapter.json`; manager v0.1.1 and later can also start the
-configured helper on launch. Version 0.1.1 rejects outdated editor saves and
-refreshes profiles when its window regains focus, so an old form cannot silently
-overwrite a repaired connection. Updating the manager does not require
-reinstalling the native integration or closing Antigravity.
+Релей **выключен по умолчанию**. Включите его явно во вкладке профиля **Relay**,
+сохраните профиль и перезапустите Antigravity. Сохранённый Base URL остаётся
+настоящим адресом API провайдера. Приватный tokenized loopback URL создаётся
+только в runtime; его не нужно копировать в профиль, пресет или отчёт.
 
-To remove the adapter and its sign-in entry and restore the upstream URL:
+Runtime поднимает отдельный релей профиля по необходимости внутри Antigravity.
+Менеджер после настройки можно закрыть. Кнопки start/stop/status в
+**Integration → Runtime & relay** управляют только диагностическими релеями
+текущего окна менеджера, а не релеями внутри Antigravity; сами эти кнопки не
+отправляют запросы провайдеру.
 
-```powershell
-node scripts/responses-adapter.cjs --disable
-```
+| Исходящий маршрут | Поведение |
+| --- | --- |
+| Direct | Прямое соединение без прокси |
+| System | Использует существующие system/environment proxy settings |
+| Custom loopback proxy | HTTP(S)-прокси на localhost без credentials, пути, query или fragment |
 
-### Long Xingchi conversations
+**Мост не предоставляет VPN или внешний прокси-сервис.** Если выбран System или
+Custom, соответствующий разрешённый сетевой клиент должен уже работать.
+Глобальные настройки Windows и OAuth callback браузера релей не меняет.
 
-Xingchi can reject a conversation with `session_turn_limit_exceeded` at 100
-model turns, even if the context meter shows free space. For Responses requests
-to `xingchiapi.com` and `api.xingchiapi.com`, the bridge compresses older turns
-once the conversation reaches 100 model turns. The most recent 20 turns stay in
-their native format. Parallel tool calls in a single model response count as one
-turn. The local adapter checks the upstream hostname, so the same behavior
-applies when the saved profile points to localhost.
+Доступны две отдельные опции совместимости, обе выключены по умолчанию:
 
-Compression keeps user requests, visible replies, tool names, arguments and
-results, but shortens long strings and drops images from older turns. The digest
-is capped at roughly 50,000 characters. It keeps user requests and assistant
-text first, and discards older tool detail before either. Private reasoning is
-excluded. Recent turns, including their attachments, are passed through
-unchanged. If the latest user request is older than the recent turns because a
-long tool run followed it, the bridge keeps that request native as well, with
-its attachments. This changes only the outgoing request. Antigravity owns the
-original conversation and its token-based compaction. Previously summarized
-messages remain summaries.
+- **Force upstream streaming**: для Responses запрашивает upstream stream даже
+  при буферизованном запросе клиента; при необходимости собирает итоговый JSON
+  из событий, сохраняя полученные текст и вызовы.
+- **Filter recognized placeholder text**: удаляет только Responses items/events
+  с известными маркерами `sub2api_placeholder` или `msg_subfirst_`. Это не общий
+  фильтр текста. Включайте лишь при известной проблеме: содержимое может удаляться.
 
-Each request also receives a stable `prompt_cache_key` derived from the oldest
-part of the conversation. The key survives new turns and tool results, and the
-digest boundary moves in fixed 20-turn blocks, so the compressed prefix stays
-byte-identical while the recent tail grows. This keeps the gateway's prompt
-cache warm instead of invalidating it on every turn. If Xingchi still reports
-its low-cache pause, the adapter stops sending requests for that credential for
-15 minutes and reports `cache_paused` locally. Changing the API key bypasses
-that local pause immediately.
+Релей привязан к одному upstream профиля, не является открытым forward proxy,
+не принимает произвольные назначения и не следует redirect. Запросы генерации
+не переигрываются. **401/403/429 останавливают запрос/диагностику:** нет failover
+на другой протокол, endpoint, ключ, провайдера, маршрут или идентичность.
+Используйте только разрешённые вам подключения; при отказе доступа или квоты
+проверьте права/баланс у провайдера, не обходите отказ сменой маршрута.
 
-After updating the adapter, use **Retry** in the same chat. The adapter's local
-status file counts transformed requests under `guarded` and reports a sanitized
-`lastFailure` category for HTTP errors. It never stores the provider error text.
+Штатная маршрутизация метаданных Google отделена от релеев провайдеров.
+Существующий fallback транспорта метаданных при сетевом/5xx-сбое не применяется
+к отказам 401/403/429 и не переигрывает генерацию.
 
-Google account and model-catalog requests use the system proxy when one is
-configured, matching Antigravity's own network path. If a proxy is unavailable,
-metadata requests fall back to a direct Google connection. If both routes fail,
-the bridge reports an unreachable Google account service so the proxy or VPN
-connection can be checked; provider settings are not blamed. Provider requests
-are never sent through the Google proxy. Set `AG_BRIDGE_NO_GOOGLE_PROXY=1` to
-disable this routing for troubleshooting.
+## Обновление с 0.1.8 и восстановление
 
-## Development
+Запуск менеджера 0.2.0 **не обновляет автоматически** установленный runtime
+0.1.8 и не переводит существующие профили на встроенный релей. Не удаляются
+профили, беседы или внешние Python-релеи и задачи автозапуска.
 
-Requirements: Node.js 24+, npm, and Windows for desktop packaging/native installation.
-Protocol and archive fixture tests also run on Linux.
+1. Сначала прочитайте предупреждение о несовместимости client identity в начале
+   README. Установка 0.2.0 не гарантирует доступ к старому защищённому шлюзу.
+2. Выполните Check → Prepare. Для распознанной 0.1.8 возможен прямой update:
+   подготовка использует соответствующую **SHA-256-проверенную оригинальную
+   резервную копию** и фиксирует hash установленного и нового архивов.
+3. Полностью закройте Antigravity, снова проверьте установку и подтвердите Install.
+   Для проверенного прямого обновления предварительный Restore не требуется.
+   Изменившийся архив, неподходящая версия или неверная копия блокируют установку.
+4. При необходимости **Restore original** возвращает только совпадающий
+   проверенный оригинальный архив при закрытом Antigravity. Профили сохраняются.
+   Если проверка не проходит, остановитесь; не подменяйте hash и не удаляйте копии.
+
+### Миграция отдельного старого релея
+
+Если профиль указывает на старый localhost-релей (в том числе порт `17890`),
+он остаётся таким. Мост **не усыновляет, не останавливает и не изменяет** старый
+Python-релей, его файлы или scheduled tasks.
+
+Для намеренной миграции рабочего разрешённого подключения вручную укажите
+**настоящий upstream Base URL**, явно включите встроенный релей, сохраните и
+перезапустите Antigravity. Проверьте совместимость; старый процесс/задачу
+выключайте самостоятельно только когда они больше не нужны. Не используйте
+миграцию для обхода отказа провайдера. Старые detached Responses adapters также
+не запускаются и не заменяются автоматически.
+
+## Диагностика и приватность
+
+**API diagnostics** требуют подтверждения и используют сохранённую модель.
+Text и Tools делают по одному запросу; Sequence проверяет текст и двухходовый
+обмен tool call/result/final answer — **до 3 оплачиваемых запросов**, до 90 секунд
+на запуск. Единственный тестовый инструмент — проверенное числовое echo; он не
+читает файлы, не выполняет shell-команды и не обращается в сеть. Проверки
+останавливаются при первой ошибке, без retry и protocol/route fallback.
+
+**Sign-in diagnostics / doctor** — отдельная локальная проверка только на чтение:
+классифицирует признаки в свежем хвосте журнала и наличие сетевых настроек,
+показывая фиксированные категории, а не исходные строки. Она не выполняет вход,
+не контактирует с OAuth/API, не читает и не удаляет Google-токены/cookie и не
+доказывает, что любой сбой входа исправлен. Невоспроизведённую ошибку нельзя
+объявлять устранённой. Завершайте обычный вход самостоятельно; явные отказы
+доступности/прав адресуйте [официальной поддержке](https://antigravity.google/support)
+или администратору.
+
+**Local compatibility audit** проверяет известную структуру/версию и признаки
+внешней конфигурации. Не меняет сторонние патчи и не заменяет все функции
+сторонних приложений. Нет функций обхода региона, entitlement, identity, OAuth,
+сертификатов, permission checks или ограничений подписки.
+
+API-ключи и custom headers шифруются **Windows CurrentUser DPAPI**; для чтения
+нужен тот же пользователь Windows. Обычная копия локальной конфигурации всё равно
+считается приватной. Нельзя публиковать её, ключи, key hints, tokenized URLs,
+журналы с приватным содержимым или скриншоты реальных профилей.
+
+Для обмена используйте **Export**, а не копирование конфигурации. Экспорт
+содержит только разрешённые настройки, без keys, headers, credentials и локальных
+ID; неизвестные/потенциально секретные URL-paths отклоняются. Импорт повторно
+проверяет данные, создаёт **новые** профили с пустыми ключами и не заменяет
+существующие. Публичное имя/URL/model ID всё ещё могут раскрывать вашу
+инфраструктуру — проверьте файл сами перед отправкой. Перед вводом ключа в
+импортированный профиль проверьте его адрес и владельца.
+
+## English essentials
+
+This is the **unofficial seidk3k 0.2.0 fork**, based on xroneyaa's MIT project,
+not a Google product. It targets Antigravity **App 2.39.0 / 2.41.1 on Windows x64**,
+not the older IDE. The UI supports Russian and English with a dark
+Material 3-inspired layout. No public 0.2.0 release is published here yet.
+
+- Add an authorized OpenAI-compatible provider, exact model ID and your API key.
+  Google models keep their original sign-in/plan; custom API usage is billed
+  separately. Verify all provider limits and capabilities yourself.
+- Smart setup is a **local, missing-settings proposal** with explicit preview,
+  apply and save steps. Its conservative budgets are not discovered limits.
+  Presets and Auto/Manual optional parameters are not capability guarantees.
+- Prepare separately, then **close Antigravity yourself**, Check and Install.
+  Recognized 0.1.8 installations can upgrade directly only after archive and
+  original-backup hash validation. Restore original remains available.
+- Existing profiles, 0.1.8 installations and external Python relays/tasks are
+  not automatically migrated or modified. To migrate a permitted connection,
+  explicitly enter the real upstream URL and enable the built-in relay.
+- The optional per-profile relay starts inside the Antigravity runtime, not a
+  separate login task. The manager need not remain open. Direct, System and
+  custom loopback HTTP(S) proxy routes are available; **no VPN/proxy service is
+  provided**. Manager relay controls affect only that window's diagnostic relays.
+- **Breaking compatibility:** 0.2.0 does not send the old OpenCode impersonation
+  header or another client's saved User-Agent. A protected gateway that worked
+  in 0.1.8 may deny it. Use the provider's supported authorized client/API; do
+  not change identity or routes to evade a denial. No region, entitlement,
+  OAuth, permission or quota bypass is included.
+- API diagnostics require consent, may cost money, make at most three calls and
+  only use a numeric echo tool—never shell commands. They stop on the first
+  failure. No generation replay or failover after **401/403/429** is attempted.
+  Sign-in doctor is read-only local evidence, not universal login repair.
+- Safe exports and reusable presets omit API keys/custom headers. Review public
+  settings before sharing; never share raw configuration or runtime tokens.
+
+## Development / Сборка из исходников
+
+Требования: **Node.js 24**, npm; Windows для portable-сборки, source ZIP и
+нативной установки. Протокольные и архивные fixture-тесты также запускаются на
+Linux. CI использует синтетические данные и не требует ключей провайдеров или
+репозиторных secrets. Запуск проверки не означает публикацию релиза.
 
 ```powershell
 npm ci
@@ -379,51 +301,46 @@ npm test
 npm start
 ```
 
-Prepare an archive without applying it:
+Изолированный desktop smoke test использует синтетический профиль:
 
 ```powershell
-npm run stage -- "C:\Users\You\AppData\Local\Programs\Antigravity"
+npx electron scripts/ui-smoke.cjs
 ```
 
-The command writes to the repository's ignored `.stage` directory. It does not
-close or modify the installed application.
-
-Run the isolated desktop smoke test (synthetic data only):
-
-```powershell
-npx electron --disable-gpu scripts/ui-smoke.cjs
-```
-
-Build the portable Windows executable and checksums:
+Локальная упаковка Windows, исходного архива и SHA-256:
 
 ```powershell
 npm run build:win
+npm run source:zip
 npm run checksums
 ```
 
-### Project layout
+Результат помещается в локальный каталог сборки. Portable EXE не требует Node.js
+на машине пользователя; он **не подписан**. Сверяйте SHA-256 с доверенной копией
+контрольных сумм; checksum подтверждает совпадение байтов, а не доверие к автору.
+Не обходите проверки подписи, прав или целостности. Эти команды ничего не
+публикуют в GitHub Releases. Source ZIP собирается по allowlist и не включает
+пользовательские профили, runtime secrets, установленные архивы Google,
+исполняемые сборки или скачанные toolchains.
 
-```text
-src/desktop/       Electron manager and English interface
-src/core/          Profile store, Windows encryption, protocol, router, and installer
-src/runtime/       Runtime entry loaded by Antigravity
-test/              Local protocol, transport, credential, and archive fixture tests
-scripts/           Syntax checks, staging, UI smoke test, release checksums
-```
+### Architecture / Структура
 
-Tests use local HTTP fixtures and synthetic credentials. They cover concurrent
-streams, UTF-8 SSE boundaries, tool history/ID mapping, Responses translation,
-credential separation, Google error passthrough, cancellation, redirect refusal,
-archive round trips, and refusal to overwrite changed files.
+- Desktop: Electron manager, RU/EN strings, local IPC and profile editor.
+- Core: profiles/DPAPI, presets, transfer, diagnostics, protocol translation,
+  loopback relay, transport and checksum-checked installation/recovery.
+- Runtime: entry loaded inside the user's locally installed Antigravity.
+- Tests: local HTTP/SSE and archive fixtures with synthetic credentials.
 
-## Contributing
-
-Include your bridge version, Antigravity App version, API mode, and a description
-of the problem. Remove API keys, custom header values, local router tokens,
-prompts, and private project paths from reports. Use synthetic provider fixtures
-for regression tests and run `npm run check` and `npm test` before submitting a PR.
+Для отчёта об ошибке укажите версию моста/Antigravity, API mode, категорию ошибки
+и минимальный синтетический пример. Удалите ключи, private URLs, заголовки,
+тексты запросов и личные пути. Перед PR запустите check/test; реальную ручную
+сессию отмечайте отдельно, не выводите её успех из fixture-тестов.
 
 ## License and acknowledgements
 
-[MIT](LICENSE). See [NOTICE.md](NOTICE.md) for interoperability references and
-trademark information. No Google binaries or account credentials are distributed.
+[MIT license](LICENSE), original copyright **2026 xroneyaa**.
+Fork changes: **seidk3k**. See [NOTICE.md](NOTICE.md) for provenance and independent
+interoperability references. No Google Antigravity binaries, Google account
+credentials or provider keys are distributed in the source archive. Google,
+Antigravity and OpenAI are trademarks of their respective owners; this fork is
+not endorsed by them or by the upstream author.

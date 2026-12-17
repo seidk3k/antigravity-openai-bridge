@@ -1,18 +1,23 @@
 {
   "name": "antigravity-openai-bridge",
-  "version": "0.1.7",
-  "description": "Manage OpenAI-compatible models alongside your Google subscription in Antigravity.",
+  "version": "0.2.0",
+  "description": "Local community fork: presets, native loopback relay and diagnostics for OpenAI-compatible models in Antigravity.",
   "author": "xroneyaa",
   "license": "MIT",
   "private": true,
   "main": "src/desktop/main.cjs",
-  "repository": { "type": "git", "url": "https://github.com/xroneyaa/antigravity-openai-bridge.git" },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/seidk3k/antigravity-openai-bridge.git"
+  },
+  "homepage": "https://github.com/seidk3k/antigravity-openai-bridge#readme",
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.cjs",
     "check": "node scripts/check.cjs",
     "stage": "node scripts/stage.cjs",
     "build:win": "electron-builder --win portable --x64",
+    "source:zip": "node scripts/source-archive.cjs",
     "checksums": "node scripts/checksums.cjs"
   },
   "devDependencies": {
@@ -23,11 +28,25 @@
   "build": {
     "appId": "io.github.xroneyaa.antigravity-openai-bridge",
     "productName": "Antigravity OpenAI Bridge",
-    "directories": { "output": "release" },
-    "files": ["src/**/*", "package.json", "LICENSE", "README.md", "NOTICE.md"],
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "src/**/*",
+      "package.json",
+      "LICENSE",
+      "README.md",
+      "NOTICE.md"
+    ],
     "asar": true,
-    "win": { "target": "portable", "signAndEditExecutable": false },
-    "portable": { "artifactName": "Antigravity-OpenAI-Bridge-${version}-windows-x64.exe" },
-    "publish": null
+    "win": {
+      "target": "portable",
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "Antigravity-OpenAI-Bridge-${version}-local-windows-x64.exe"
+    },
+    "publish": null,
+    "artifactName": "Antigravity-OpenAI-Bridge-${version}-local-windows-x64.${ext}"
   }
 }
