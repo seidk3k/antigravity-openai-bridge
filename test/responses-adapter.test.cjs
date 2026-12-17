@@ -24,7 +24,7 @@ test('stream-only coding gateways support native non-streaming compaction and st
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks));
     requests++;
-    assert.equal(req.headers['user-agent'], undefined);
+    assert.equal(req.headers['user-agent'], 'opencode/2.5.1');
     assert.equal(req.headers.authorization, 'Bearer synthetic-provider-key');
     assert.equal(req.headers['x-goog-user-project'], undefined);
     assert.equal(body.stream, true);

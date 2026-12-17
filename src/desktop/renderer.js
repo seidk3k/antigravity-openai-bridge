@@ -131,6 +131,7 @@
       badges.append(element('span', `pill ${profile.enabled === false ? 'off' : ''}`, t(profile.enabled === false ? 'disabled' : 'enabled')),
         element('span', 'small muted', profile.keyHint ? t('savedKey', { hint: profile.keyHint }) : t('noKey')));
       if (profile.relay?.enabled) badges.append(element('span', 'pill', t('relayEnabled')));
+      if (profile.spoofOpenCode === true) badges.append(element('span', 'pill', t('opencodeProfileBadge')));
       title.append(badges);
       const actions = element('div', 'card-actions');
       const enabled = button(profile.enabled === false ? 'enable' : 'disable', () => void action(async () => {
@@ -365,6 +366,7 @@
     $('#api-mode').value = profile.apiMode || 'chat';
     $('#timeout').value = (profile.timeoutMs ?? 180000) / 1000;
     $('#profile-enabled').checked = profile.enabled !== false;
+    $('#opencode-profile').checked = profile.spoofOpenCode === true;
     const relay = H.relayInput(profile.relay);
     $('#relay-enabled').checked = relay.enabled;
     $('#relay-proxy-mode').value = relay.proxyMode;
@@ -401,6 +403,7 @@
       id: state.editing?.id, revision: state.editing?.revision,
       name: $('#provider-name').value.trim(), baseUrl: $('#base-url').value.trim(), apiMode: $('#api-mode').value,
       enabled: $('#profile-enabled').checked, timeoutMs: Math.round(Number($('#timeout').value) * 1000),
+      spoofOpenCode: $('#opencode-profile').checked,
       models: $$('.model-form').map(readModel),
       relay: { enabled: $('#relay-enabled').checked, proxyMode: $('#relay-proxy-mode').value,
         proxyUrl: $('#relay-proxy-url').value.trim(), timeoutMs: Math.round(Number($('#relay-timeout').value) * 1000),

@@ -59,7 +59,7 @@ async function edit(ui) { await ui.click(ui.find('.card-actions').children[1]); 
 test('desktop scripts are standalone syntax-valid and use no dynamic provider HTML', () => {
   for (const name of ['renderer.js', 'i18n.js', 'ui-helpers.js']) new vm.Script(fs.readFileSync(path.join(desktop, name), 'utf8'));
   assert.doesNotMatch(renderer, /innerHTML|outerHTML|insertAdjacentHTML|\beval\s*\(|\bfetch\s*\(|XMLHttpRequest|require\s*\(/);
-  assert.doesNotMatch(html, /spoof|opencode|<script[^>]*>[^<]+|\son\w+=|https?:\/\/[^"' ]+\.(?:js|css)/i);
+  assert.doesNotMatch(html, /spoof|<script[^>]*>[^<]+|\son\w+=|https?:\/\/[^"' ]+\.(?:js|css)/i);
   assert.match(html, /script-src 'self'/); assert.match(html, /connect-src 'none'/); assert.match(html, /object-src 'none'/);
   assert.doesNotMatch(html, /unsafe-inline|unsafe-eval|data:/);
 });
@@ -98,12 +98,13 @@ test('all translated copy is present in both languages, including renderer keys'
   assert.equal(I.t('en', 'savedKey', { hint: '<b>' }), 'Saved key <b>');
 });
 
-test('strict model/profile projections keep values/IDs but omit credentials and identity flags', () => {
+test('strict model/profile projections keep values, IDs, and compatibility profile but omit credentials', () => {
   const profile = { ...fixture(), apiKey: 'SECRET', headers: { Authorization: 'SECRET' }, credentials: 'sealed', arbitrary: 'hidden' };
   const safe = H.profileInput(profile); const preset = H.presetProfile(profile);
   assert.equal(safe.models[0].id, 'm1'); assert.equal(safe.models[0].temperature, 0);
   assert.equal(safe.models[0].reasoningEffort, 'high'); assert.equal(safe.relay.forceStream, true);
-  for (const key of ['apiKey', 'headers', 'credentials', 'keyHint', 'spoofOpenCode', 'arbitrary']) { assert.equal(safe[key], undefined); assert.equal(preset[key], undefined); }
+  assert.equal(safe.spoofOpenCode, true); assert.equal(preset.spoofOpenCode, true);
+  for (const key of ['apiKey', 'headers', 'credentials', 'keyHint', 'arbitrary']) { assert.equal(safe[key], undefined); assert.equal(preset[key], undefined); }
   assert.equal(preset.id, undefined); assert.equal(preset.models[0].id, undefined); assert.equal(preset.models[0].slot, undefined);
 });
 
@@ -150,12 +151,12 @@ test('language/focus/tab changes retain all edited fields and do not autofill ex
   ui.answers.push(true); await ui.click('#close-dialog'); assert.equal(ui.find('#profile-dialog').open, false); assert.equal(ui.find('#api-key').value, '');
 });
 
-test('save sends exact model settings/revision, no spoof property; failure keeps draft/key', async () => {
+test('save sends exact model settings, revision, and compatibility profile; failure keeps draft/key', async () => {
   let fail = true;
   const api = mock({ save: input => { if (fail) throw new Error('Revision conflict'); return [{ ...fixture(), ...input }]; } });
   const ui = await load(api.bridge); await edit(ui); await ui.input('#api-key', 'DEMO-ONLY');
   await ui.submit(); assert.equal(ui.find('#profile-dialog').open, true); assert.equal(ui.find('#api-key').value, 'DEMO-ONLY');
-  const input = called(api, 'save')[0][1]; assert.equal(input.revision, 'r1'); assert.equal(input.spoofOpenCode, undefined);
+  const input = called(api, 'save')[0][1]; assert.equal(input.revision, 'r1'); assert.equal(input.spoofOpenCode, true);
   assert.equal(input.models[0].id, 'm1'); assert.equal(input.models[0].maxOutputTokens, 7000); assert.equal(input.models[0].reasoningEffort, 'high');
   assert.equal(input.models[0].temperature, 0); assert.equal(input.relay.forceStream, true);
   fail = false; await ui.submit(); assert.equal(ui.find('#profile-dialog').open, false); assert.equal(ui.find('#api-key').value, '');
@@ -185,9 +186,11 @@ test('provider presets and custom presets change draft only and do not send draf
   await ui.input('#preset', 'builtin:sample', 'change'); await ui.click('#apply-provider-preset');
   assert.equal(ui.find('#api-key').value, 'PRIVATE'); assert.equal(ui.find('#custom-headers').value, '{"X-Private":"header-value"}');
   assert.equal(ui.find('.model-form').dataset.id, 'm1'); assert.equal(ui.find('.model-id').value, 'new-model');
+  await ui.input('#opencode-profile', true, 'change');
   await ui.input('#custom-preset-name', 'Safe'); await ui.click('#save-preset');
   const input = called(api, 'savePreset')[0][1]; const text = JSON.stringify(input);
-  assert.doesNotMatch(text, /PRIVATE|header-value|keyHint|spoofOpenCode|"id"|"slot"/);
+  assert.doesNotMatch(text, /PRIVATE|header-value|keyHint|"id"|"slot"/);
+  assert.equal(input.profile.spoofOpenCode, true);
   assert.equal(called(api, 'save').length, 0);
   await ui.input('#preset', 'custom:custom1', 'change'); await ui.click('#remove-preset'); assert.equal(called(api, 'removePreset').length, 1);
 });

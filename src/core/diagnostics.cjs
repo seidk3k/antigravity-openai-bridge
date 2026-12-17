@@ -311,8 +311,8 @@ function reportCheck(name, ok, started, details, failure) {
  *
  * text/tools each make one request. sequence makes a standalone text request,
  * then a two-turn preamble + echo call / echo result + answer exchange (3 total).
- * Stop at the first failure, with no retries, protocol fallback, or route/identity
- * changes. The whole run, including streaming, has one <=90-second deadline.
+ * Stop at the first failure, with no retries, protocol fallback, or automatic
+ * changes to the saved route or optional OpenCode compatibility profile. The whole run, including streaming, has one <=90-second deadline.
  */
 async function runDiagnostics(model, options = {}) {
   const started = performance.now();

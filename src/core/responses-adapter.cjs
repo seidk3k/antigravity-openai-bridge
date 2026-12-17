@@ -6,7 +6,7 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
 const { pipeline } = require('node:stream/promises');
-const { ConfigStore, CONFIG_DIR, atomicWrite, endpoint, normalizeBaseUrl } = require('./config.cjs');
+const { ConfigStore, CONFIG_DIR, OPENCODE_USER_AGENT, atomicWrite, endpoint, normalizeBaseUrl } = require('./config.cjs');
 const { createCredentialStorage } = require('./credentials.cjs');
 const { request, readLimited, parseSSE, decodeStream } = require('./transport.cjs');
 const { ResponsesAccumulator } = require('./relay.cjs');
@@ -111,7 +111,8 @@ async function startResponsesAdapter({ state, loadCredentials, onStatus = () => 
       const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
       if (credentials.apiKey) headers.authorization = `Bearer ${credentials.apiKey}`;
       for (const [name, value] of Object.entries(credentials.headers || {})) {
-        if (name.toLowerCase() !== 'user-agent') headers[name.toLowerCase()] = value;
+        if (name.toLowerCase() === 'user-agent' && value !== OPENCODE_USER_AGENT) continue;
+        headers[name.toLowerCase()] = value;
       }
       if (bytes) headers['content-length'] = String(bytes.length);
       let response = await request(endpoint(upstream, route.slice(1)), {

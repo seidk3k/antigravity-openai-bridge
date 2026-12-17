@@ -32,9 +32,9 @@ function compatibilityReport(snapshot) {
     'Присутствует внешняя переменная прокси language server. Менеджер её не перезаписывает.');
   if(snapshot.legacyRelayProfiles) add('Legacy relay','Старый релей','warning','Some profiles depend on a separate localhost relay. They are left unchanged; migrate explicitly to the actual upstream URL and built-in relay.',
     'Часть профилей зависит от отдельного localhost-релея. Они сохранены без изменений; миграция на настоящий upstream и встроенный релей выполняется явно.');
-  if(snapshot.legacyClientIdentity) add('Legacy client identity','Старая подмена клиента','warning',
-    'A legacy client-identity setting exists. Version 0.2.0 will not impersonate another client. A client-restricted provider may deny access until you use its supported authorized client or API endpoint.',
-    'Сохранена старая настройка подмены клиента. Версия 0.2.0 не представляется другим клиентом. Провайдер с такими ограничениями может отказать: нужен поддерживаемый разрешённый клиент или API-адрес.');
+  if(snapshot.legacyClientIdentity) add('OpenCode compatibility profile','Профиль совместимости OpenCode','info',
+    'The optional OpenCode client compatibility profile is enabled for one or more provider profiles. It is sent only to those configured providers; use it only where permitted.',
+    'Опциональный профиль совместимости клиента OpenCode включён для одного или нескольких профилей провайдеров. Он отправляется только выбранным провайдерам; используйте его только там, где это разрешено.');
   if(snapshot.legacyAdapter) add('Legacy adapter','Старый адаптер','info','A legacy Responses adapter configuration exists. This build does not automatically start or replace it.',
     'Найдена конфигурация старого Responses-адаптера. Сборка не запускает и не заменяет его автоматически.');
   add('Relay lifecycle','Жизненный цикл релея','ok','Enabled built-in relays start on demand inside the Antigravity bridge. Closing the manager does not stop the runtime relay. No extra login task is needed.',

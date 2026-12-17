@@ -159,6 +159,20 @@ test('relay forwards only saved credentials and normal custom headers without cl
   assert.equal(response.headers['x-request-id'], undefined);
 });
 
+test('relay forwards the saved OpenCode compatibility User-Agent without exposing incoming headers', async t => {
+  let captured;
+  const upstream = await fixture(t, async (req, res) => {
+    captured = req.headers; req.resume();
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"data":[]}');
+  });
+  const relay = await relayFixture(t, upstream.url, {
+    credentials: () => ({ apiKey: 'fixture-key', headers: { 'User-Agent': 'opencode/2.5.1', 'x-normal': 'saved' } }) });
+  const response = await raw(relay.url + '/models', { headers: { 'user-agent': 'incoming-client' } });
+  assert.equal(response.status, 200);
+  assert.equal(captured['user-agent'], 'opencode/2.5.1');
+  assert.equal(captured['x-normal'], 'saved');
+});
+
 test('relay refuses reserved saved headers and sanitizes credential-loader errors', async t => {
   let calls = 0;
   const upstream = await fixture(t, (req, res) => { calls++; req.resume(); res.end('{}'); });

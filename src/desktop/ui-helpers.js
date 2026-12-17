@@ -25,12 +25,13 @@
     return { ...RELAY_DEFAULTS, ...project(source, Object.keys(RELAY_DEFAULTS)) };
   }
   function profileInput(source, changes = {}) {
-    // In particular, do not expose or synthesize legacy client identity flags.
     return { ...project(source, ['id', 'revision', 'name', 'baseUrl', 'apiMode', 'enabled', 'timeoutMs']),
+      spoofOpenCode: source?.spoofOpenCode === true,
       models: (source.models || []).map(model => modelInput(model)), relay: relayInput(source.relay), ...changes };
   }
   function presetProfile(source) {
     return { ...project(source, ['name', 'baseUrl', 'apiMode', 'enabled', 'timeoutMs']),
+      spoofOpenCode: source?.spoofOpenCode === true,
       models: (source.models || []).map(model => modelInput(model, false)), relay: relayInput(source.relay) };
   }
   function modelValues(source = {}) {

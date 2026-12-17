@@ -33,7 +33,7 @@ function document(profiles) {
 }
 
 const forbidden = new Set(['apiKey', 'headers', 'keyHint', 'credentials', 'credentialFormat', 'hasCredentials', 'id', 'slot',
-  'revision', 'spoofOpenCode', 'token', 'pathToken', 'requestJson', 'extraBody']);
+  'revision', 'token', 'pathToken', 'requestJson', 'extraBody']);
 function assertSafe(value) {
   if (!value || typeof value !== 'object') return;
   for (const [key, child] of Object.entries(value)) {
@@ -101,9 +101,9 @@ test('import copies profiles with new identities, empty keys and safe settings w
   assert.notEqual(copy.id, before.id);
   assert.notEqual(copy.models[0].id, before.models[0].id);
   assert.equal(copy.models[0].slot, 401);
-  assert.equal(copy.spoofOpenCode, false);
+  assert.equal(copy.spoofOpenCode, true);
   assert.equal(copy.keyHint, '');
-  assert.deepEqual(store.unseal(copy), { apiKey: '', headers: {} });
+  assert.deepEqual(store.unseal(copy), { apiKey: '', headers: { 'User-Agent': 'opencode/2.5.1' } });
   assert.equal(copy.models[0].temperature, 0);
   assert.equal(copy.models[0].requestJson, undefined);
   assert.equal(JSON.stringify(copy).includes('do-not-copy'), false);

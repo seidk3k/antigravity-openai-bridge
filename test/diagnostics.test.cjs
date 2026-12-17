@@ -370,7 +370,7 @@ test('sequence validates the final answer and stops without retrying a failed la
   assertSafe(report);
 });
 
-test('401, 403 and 429 stop at any sequence stage without reading error bodies or changing identity', async t => {
+test('401, 403 and 429 stop at any sequence stage without reading error bodies or changing the compatibility profile', async t => {
   for (const status of [401, 403, 429]) for (const failAt of [1, 2, 3]) await t.test(`${status} stage ${failAt}`, async () => {
     let calls = 0;
     let reads = 0;

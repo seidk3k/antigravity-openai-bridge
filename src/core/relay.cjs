@@ -7,6 +7,7 @@ const zlib = require('node:zlib');
 const { pipeline } = require('node:stream/promises');
 const { once } = require('node:events');
 const { readLimited, parseSSE } = require('./transport.cjs');
+const { OPENCODE_USER_AGENT } = require('./config.cjs');
 const { systemProxy } = require('./system-proxy.cjs');
 
 const BODY_LIMIT = 16 * 1024 * 1024;
@@ -120,9 +121,13 @@ function credentialHeaders(value) {
       http.validateHeaderValue(name, text);
       if (seen.has(key)) throw new Error();
       seen.add(key);
-      // The relay never impersonates another client, including via a legacy
-      // profile's saved User-Agent. Incoming client headers are never forwarded.
-      if (key === 'user-agent') continue;
+      // Forward only the explicitly saved OpenCode compatibility User-Agent.
+      // Incoming client headers and arbitrary saved identities are never forwarded.
+      if (key === 'user-agent') {
+        if (text !== OPENCODE_USER_AGENT) continue;
+        result[key] = text;
+        continue;
+      }
       if (RESERVED_HEADER.test(key)) throw new Error();
       result[key] = text;
     }

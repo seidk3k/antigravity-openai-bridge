@@ -4,8 +4,8 @@ const {systemProxy}=require('./system-proxy.cjs');
 
 const RULES=[
   {id:'access_denied',pattern:/LOCATION_NOT_ELIGIBLE|region_unavailable|location.{0,50}not eligible|permission_denied|unauthorized_client_error/i,
-    message:'The service reported an explicit access or eligibility denial. This is not classified as a transport bug. Contact support or your administrator; no route/identity changes are attempted.',
-    messageRu:'Сервис явно отказал в доступе или доступности. Это не классифицируется как сбой соединения. Обратитесь в поддержку/к администратору; маршрут и идентичность клиента не меняются.'},
+    message:'The service reported an explicit access or eligibility denial. This is not classified as a transport bug. Contact support or your administrator; this check makes no route or client-profile changes.',
+    messageRu:'Сервис явно отказал в доступе или доступности. Это не классифицируется как сбой соединения. Обратитесь в поддержку/к администратору; эта проверка не меняет маршрут или профиль клиента.'},
   {id:'certificate',pattern:/ERR_CERT_|CERT_HAS_EXPIRED|SELF_SIGNED_CERT|UNABLE_TO_VERIFY|certificate verify failed/i,
     message:'A certificate validation error was logged. Check system time and your network administrator’s trusted certificate setup. TLS verification is not disabled.',
     messageRu:'В журнале ошибка проверки сертификата. Проверьте время Windows и доверенные сертификаты у администратора сети. Проверка TLS не отключается.'},

@@ -8,7 +8,7 @@ test('new successful session prevents stale authentication errors from being rep
 test('access denial remains distinct from a transport error and never proposes a bypass',()=>{
   const r=signInReport({log:'Auth succeeded\nLOCATION_NOT_ELIGIBLE detected BY PERMISSION_DENIED sk-secret OAuth token=private'});
   assert.equal(r.ok,false);assert.ok(r.checks.some(c=>c.name==='access_denied'));assert.ok(!JSON.stringify(r).includes('sk-secret'));assert.ok(!JSON.stringify(r).includes('token=private'));
-  assert.ok(r.checks.some(c=>c.message.includes('no route/identity changes')));
+  assert.ok(r.checks.some(c=>c.message.includes('no route or client-profile changes')));
 });
 test('network callback certificate and expired-session failures have safe fixed advice',()=>{
   for(const [source,expected] of [['ECONNREFUSED','connection'],['EADDRINUSE','callback'],['SELF_SIGNED_CERT','certificate'],['invalid_grant','expired_session']]){

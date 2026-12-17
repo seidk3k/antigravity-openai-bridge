@@ -35,12 +35,10 @@ function providerHeaders(model, body) {
   const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
   if (model.apiKey) headers.authorization = `Bearer ${model.apiKey}`;
   for (const [name, value] of Object.entries(model.headers || {})) {
-    // Old builds offered an OpenCode impersonation switch. Retain old settings
-    // on disk for rollback, but never use another client's identity to get past
-    // a provider's client-access check in this release.
     if (name.toLowerCase() === 'user-agent') continue;
     headers[name.toLowerCase()] = value;
   }
+  if (model.spoofOpenCode) headers['user-agent'] = OPENCODE_USER_AGENT;
   headers['content-length'] = String(body.length);
   return headers;
 }

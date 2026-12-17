@@ -17,7 +17,7 @@ function profile(overrides = {}) {
     models: [{ model: 'model', contextWindow: 32768, maxOutputTokens: 4096 }], ...overrides };
 }
 
-const unsafe = new Set(['apiKey', 'headers', 'keyHint', 'credentials', 'credentialFormat', 'hasCredentials', 'slot', 'revision', 'spoofOpenCode', 'token', 'requestJson']);
+const unsafe = new Set(['apiKey', 'headers', 'keyHint', 'credentials', 'credentialFormat', 'hasCredentials', 'slot', 'revision', 'token', 'requestJson']);
 function assertSafe(value) {
   if (!value || typeof value !== 'object') return;
   for (const [key, child] of Object.entries(value)) { assert.equal(unsafe.has(key), false, key); assertSafe(child); }
@@ -153,6 +153,7 @@ test('custom presets persist only a strict projection of safe settings and never
   assert.equal(list[0].profile.models[0].id, undefined);
   assert.equal(list[0].profile.models[0].temperature, 0);
   assert.equal(list[0].profile.models[0].presetId, 'fast');
+  assert.equal(list[0].profile.spoofOpenCode, true);
   assert.deepEqual(input, before);
   const saved = fs.readFileSync(store.file, 'utf8');
   assert.equal(saved.includes('private'), false);

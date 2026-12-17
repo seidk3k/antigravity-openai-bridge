@@ -31,7 +31,7 @@ test('native model listing and custom generation isolate Google authorization an
     assert.equal(req.headers.authorization, 'Bearer provider-secret');
     assert.equal(req.headers['x-goog-user-project'], undefined);
     assert.equal(req.headers['x-custom'], 'provider-header');
-    assert.equal(req.headers['user-agent'], undefined);
+    assert.equal(req.headers['user-agent'], 'opencode/2.5.1');
     providerBody = await read(req);
     const data = JSON.parse(providerBody);
     assert.equal(data.model, 'upstream-model');
@@ -314,10 +314,12 @@ test('reasoning-only provider output yields an explicit error with no fabricated
   assert.match(diagnostics[0],/empty or reasoning-only/i);
 });
 
-test('legacy client-impersonation settings are never used to pass a provider access gate',()=>{
+test('optional OpenCode profile sends only the OpenCode User-Agent; arbitrary client headers stay blocked',()=>{
   const {providerHeaders}=require('../src/core/router.cjs');
-  const h=providerHeaders({apiKey:'own-key',spoofOpenCode:true,headers:{'User-Agent':'opencode/2.5.1','x-normal':'value'}},Buffer.alloc(0));
-  assert.equal(h['user-agent'],undefined);assert.equal(h['x-normal'],'value');assert.equal(h.authorization,'Bearer own-key');
+  let h=providerHeaders({apiKey:'own-key',spoofOpenCode:true,headers:{'User-Agent':'another-client','x-normal':'value'}},Buffer.alloc(0));
+  assert.equal(h['user-agent'],'opencode/2.5.1');assert.equal(h['x-normal'],'value');assert.equal(h.authorization,'Bearer own-key');
+  h=providerHeaders({apiKey:'own-key',spoofOpenCode:false,headers:{'User-Agent':'opencode/2.5.1','x-normal':'value'}},Buffer.alloc(0));
+  assert.equal(h['user-agent'],undefined);assert.equal(h['x-normal'],'value');
 });
 
 

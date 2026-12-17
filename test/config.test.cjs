@@ -86,47 +86,50 @@ test('invalid token budgets and duplicate models cannot corrupt saved configurat
   assert.deepEqual(fs.readFileSync(store.file), before);
 });
 
-test('legacy identity settings remain rollback-only and new client impersonation is not created or sent', t => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-legacy-identity-test-'));
+test('optional OpenCode compatibility profile materializes client headers and can be toggled', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-opencode-profile-test-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const storage = mockStorage();
   const store = new ConfigStore(storage, directory);
-  const input = { name: 'Legacy gateway', baseUrl: 'https://example.com/v1', models: [{ model: 'test-model', reasoningEffort: 'max' }] };
-  assert.throws(() => store.save({ ...input, spoofOpenCode: true }), /impersonation is not supported/);
-  assert.equal(fs.existsSync(store.file), false);
-  store.save(input);
-  // Fixture represents an existing legacy profile only. The new save API must
-  // never create or enable these settings as a way around a provider gate.
+  const input = { name: 'OpenCode gateway', baseUrl: 'https://example.com/v1', models: [{ model: 'test-model', reasoningEffort: 'max' }] };
+  let saved = store.save({ ...input, spoofOpenCode: true })[0];
+  assert.equal(saved.spoofOpenCode, true);
+  let resolved = store.resolvedModels()[0];
+  assert.equal(resolved.spoofOpenCode, true);
+  assert.equal(resolved.headers['User-Agent'], 'opencode/2.5.1');
+  assert.equal(store.unseal(store.read().profiles[0]).headers['User-Agent'], 'opencode/2.5.1');
+  assert.equal(resolved.reasoningEffort, 'max');
+
+  // Existing profiles with the legacy flag keep working without a file rewrite
+  // on passive reads, and an untouched edit does not decrypt credentials.
   const legacy = store.read();
-  legacy.profiles[0].spoofOpenCode = true;
   legacy.profiles[0].credentials = store.seal({ apiKey: 'fixture-key', headers: { 'uSeR-aGeNt': 'opencode/2.5.1', 'x-custom-secret': 'preserved' } });
   fs.writeFileSync(store.file, JSON.stringify(legacy));
   const beforeRead = fs.readFileSync(store.file);
   let profile = store.list()[0];
-  let resolved = store.resolvedModels()[0];
+  resolved = store.resolvedModels()[0];
   assert.equal(profile.spoofOpenCode, true);
-  assert.equal(resolved.spoofOpenCode, false);
-  assert.equal(Object.keys(resolved.headers).some(k => k.toLowerCase() === 'user-agent'), false);
+  assert.equal(resolved.spoofOpenCode, true);
+  assert.equal(resolved.headers['User-Agent'], 'opencode/2.5.1');
   assert.equal(resolved.headers['x-custom-secret'], 'preserved');
-  assert.equal(resolved.reasoningEffort, 'max');
   assert.deepEqual(fs.readFileSync(store.file), beforeRead);
   const blob = store.read().profiles[0].credentials;
   const decrypt = storage.decryptString;
-  storage.decryptString = () => { throw new Error('An untouched edit must not decrypt or migrate legacy credentials.'); };
+  storage.decryptString = () => { throw new Error('An untouched edit must not decrypt credentials.'); };
   profile = store.save({ ...profile, name: 'Edited' })[0];
   assert.equal(store.read().profiles[0].credentials, blob);
   assert.equal(store.read().profiles[0].spoofOpenCode, true);
   storage.decryptString = decrypt;
-  store.save({ ...profile, spoofOpenCode: false });
+
+  saved = store.save({ ...profile, spoofOpenCode: false })[0];
+  assert.equal(saved.spoofOpenCode, false);
   resolved = store.resolvedModels()[0];
   assert.equal(resolved.spoofOpenCode, false);
-  assert.equal(resolved.headers['uSeR-aGeNt'], undefined);
+  assert.equal(Object.keys(resolved.headers).some(k => k.toLowerCase() === 'user-agent'), false);
   assert.equal(resolved.headers['x-custom-secret'], 'preserved');
+  assert.equal(store.unseal(store.read().profiles[0]).headers['User-Agent'], undefined);
   assert.equal(store.unseal(store.read().profiles[0]).headers['uSeR-aGeNt'], undefined);
-  profile = store.list()[0];
-  const beforeInvalid = fs.readFileSync(store.file);
-  assert.throws(() => store.save({ ...profile, spoofOpenCode: true }), /impersonation is not supported/);
-  assert.deepEqual(fs.readFileSync(store.file), beforeInvalid);
+  assert.throws(() => store.save({ ...saved, spoofOpenCode: 'yes' }), /OpenCode compatibility profile/);
 });
 
 

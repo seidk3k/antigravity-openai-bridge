@@ -53,6 +53,19 @@ function validateHeaders(value) {
   return result;
 }
 
+function applyOpenCodeProfile(headers, enabled) {
+  const result = { ...headers };
+  if (enabled) {
+    for (const name of Object.keys(result)) if (name.toLowerCase() === 'user-agent') delete result[name];
+    result['User-Agent'] = OPENCODE_USER_AGENT;
+  } else {
+    for (const [name, value] of Object.entries(result)) {
+      if (name.toLowerCase() === 'user-agent' && value === OPENCODE_USER_AGENT) delete result[name];
+    }
+  }
+  return result;
+}
+
 function text(value, label, max = 200) {
   const result = String(value ?? '').trim();
   if (!result || result.length > max || /[\x00-\x1f\x7f]/.test(result)) throw new Error(`${label} is required (maximum ${max} characters).`);
@@ -140,6 +153,9 @@ function validateModel(input, previous, slot) {
 function profileSettings(input, previous) {
   const apiMode = input.apiMode ?? 'chat';
   if (!['chat', 'responses'].includes(apiMode)) throw new Error('Invalid API mode.');
+  const spoofOpenCode = input.spoofOpenCode === undefined
+    ? previous?.spoofOpenCode === true
+    : boolean(input.spoofOpenCode, false, 'OpenCode compatibility profile');
   return {
     name: text(input.name, 'Profile name', 100),
     baseUrl: normalizeBaseUrl(input.baseUrl),
@@ -147,6 +163,7 @@ function profileSettings(input, previous) {
     enabled: boolean(input.enabled, true, 'Profile enabled'),
     timeoutMs: integer(input.timeoutMs ?? 180000, 5000, 600000, 'Timeout'),
     relay: validateRelay(input.relay === undefined ? previous?.relay : input.relay),
+    spoofOpenCode,
   };
 }
 
@@ -157,7 +174,7 @@ const newId = () => crypto.randomBytes(8).toString('hex');
 function visibleProfiles(profiles) {
   return profiles.map(profile => {
     const { credentials, ...p } = profile;
-    return { ...p, relay: validateRelay(p.relay),
+    return { ...p, spoofOpenCode: p.spoofOpenCode === true, relay: validateRelay(p.relay),
       models: p.models.map(m => ({ ...m, parameterMode: m.parameterMode ?? 'auto' })),
       keyHint: p.keyHint || '', hasCredentials: Boolean(credentials), revision: profileRevision(profile) };
   });
@@ -224,32 +241,28 @@ class ConfigStore {
       if (old) seenIds.add(old.id);
       return validateModel(m, old, old ? old.slot : nextSlot(used));
     });
-    if (input.spoofOpenCode === true && !previous?.spoofOpenCode) throw new Error('Client identity impersonation is not supported. Use a provider-authorized endpoint.');
     if (input.apiKey !== undefined && typeof input.apiKey !== 'string') throw new Error('API key must be a string.');
     if (/[\r\n]/.test(input.apiKey || '')) throw new Error('API key contains a line break.');
-    // A legacy flag may remain on disk for rollback, but is never materialized
-    // into headers or enabled on an outbound model in this build.
-    const spoofOpenCode = previous?.spoofOpenCode === true && input.spoofOpenCode !== false;
+    const { spoofOpenCode } = settings;
     const credentialsUnchanged = previous && !input.clearKey && !input.apiKey?.trim() && input.headers === undefined &&
-      !(previous.spoofOpenCode && input.spoofOpenCode === false);
+      (previous.spoofOpenCode === true) === spoofOpenCode;
     let credentialSettings;
     if (credentialsUnchanged) {
-      // Untouched legacy ciphertext is not decrypted, resealed, or migrated.
+      // Untouched ciphertext is not decrypted or resealed.
       credentialSettings = { credentials: previous.credentials, credentialFormat: previous.credentialFormat, keyHint: previous.keyHint || '' };
     } else {
       const oldSecrets = previous ? this.unseal(previous) : { apiKey: '', headers: {} };
       const apiKey = input.clearKey ? '' : (input.apiKey?.trim() || oldSecrets.apiKey);
       if (/[\r\n]/.test(apiKey)) throw new Error('API key contains a line break.');
-      const headers = validateHeaders(input.headers === undefined ? oldSecrets.headers : input.headers);
-      for (const [name, value] of Object.entries(headers)) {
-        if (name.toLowerCase() === 'user-agent' && value === OPENCODE_USER_AGENT) delete headers[name];
-      }
+      // Materialize the optional OpenCode compatibility headers so the
+      // installed runtime and detached adapter can use them without an update.
+      const headers = applyOpenCodeProfile(validateHeaders(input.headers === undefined ? oldSecrets.headers : input.headers), spoofOpenCode);
       credentialSettings = { credentials: this.seal({ apiKey, headers }), credentialFormat: this.safeStorage.format || 'test-storage',
         keyHint: apiKey ? `...${apiKey.slice(-4)}` : '' };
     }
     const profile = {
       id: previous?.id || newId(),
-      ...settings, spoofOpenCode,
+      ...settings,
       ...credentialSettings,
       models,
     };
@@ -308,11 +321,11 @@ class ConfigStore {
       const settings = profileSettings(input);
       if (!Array.isArray(input.models) || input.models.length === 0) throw new Error('Add at least one model.');
       const models = input.models.map(m => validateModel(m, undefined, nextSlot(used)));
-      return { id: newId(), ...settings, spoofOpenCode: false, models };
+      return { id: newId(), ...settings, models };
     });
     // Encryption failures must also leave the existing file untouched.
     for (const profile of additions) {
-      profile.credentials = this.seal({ apiKey: '', headers: {} });
+      profile.credentials = this.seal({ apiKey: '', headers: applyOpenCodeProfile({}, profile.spoofOpenCode === true) });
       profile.credentialFormat = this.safeStorage.format || 'test-storage';
       profile.keyHint = '';
     }
@@ -336,12 +349,10 @@ class ConfigStore {
     if (this.resolvedCache?.source === source) return this.resolvedCache.models;
     const models = this.read().profiles.filter(p => p.enabled).flatMap(p => {
       const secrets = this.unseal(p);
-      const headers = validateHeaders(secrets.headers);
-      for (const [name, value] of Object.entries(headers)) {
-        if (name.toLowerCase() === 'user-agent' && value === OPENCODE_USER_AGENT) delete headers[name];
-      }
+      const spoofOpenCode = p.spoofOpenCode === true;
+      const headers = applyOpenCodeProfile(validateHeaders(secrets.headers), spoofOpenCode);
       return p.models.filter(m => m.enabled).map(m => ({ ...m, parameterMode: m.parameterMode ?? 'auto', profileId: p.id, profileName: p.name,
-        baseUrl: normalizeBaseUrl(p.baseUrl), apiMode: p.apiMode, timeoutMs: p.timeoutMs, spoofOpenCode: false,
+        baseUrl: normalizeBaseUrl(p.baseUrl), apiMode: p.apiMode, timeoutMs: p.timeoutMs, spoofOpenCode,
         relay: validateRelay(p.relay), apiKey: secrets.apiKey, headers: { ...headers } }));
     });
     this.resolvedCache = { source, models };
@@ -349,4 +360,4 @@ class ConfigStore {
   }
 }
 
-module.exports = { ConfigStore, CONFIG_DIR, OPENCODE_USER_AGENT, atomicWrite, normalizeBaseUrl, endpoint, validateHeaders, validateModel, validateRelay };
+module.exports = { ConfigStore, CONFIG_DIR, OPENCODE_USER_AGENT, applyOpenCodeProfile, atomicWrite, normalizeBaseUrl, endpoint, validateHeaders, validateModel, validateRelay };
