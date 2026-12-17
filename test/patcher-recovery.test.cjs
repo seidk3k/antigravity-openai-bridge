@@ -262,3 +262,20 @@ test('Windows lock errors retry with backoff and produce actionable diagnostics 
   assert.equal(patcher.isLockError(new Error('x')), false);
   assert.ok(originalSha !== patcher.sha256(f.archive));
 });
+
+test('prepare stages all runtime core modules and their relative dependencies', async t => {
+  const f = await fixture(t);
+  const plan = patcher.prepare(f.install, { stageRoot: f.stageRoot, lockRetry: FAST_RETRY });
+  const staged = parseArchive(path.join(plan.directory, 'app.asar'));
+  for (const required of ['compat-errors.cjs', 'upstream-proxy.cjs', 'dns-router.cjs', 'local-proxy.cjs', 'oauth-url.cjs']) {
+    assert.equal(patcher.RUNTIME_CORE_FILES.includes(required), true);
+  }
+  for (const name of patcher.RUNTIME_CORE_FILES) {
+    const content = readEntry(staged, `dist/openai-bridge/core/${name}`);
+    assert.ok(content.equals(fs.readFileSync(path.join('src/core', name))), name);
+    for (const match of content.toString('utf8').matchAll(/require\(['"]\.\/([^'"]+)['"]\)/g)) {
+      assert.ok(readEntry(staged, `dist/openai-bridge/core/${match[1]}`), `${name} requires missing ${match[1]}`);
+    }
+  }
+  assert.ok(readEntry(staged, 'dist/openai-bridge/bootstrap.cjs').equals(fs.readFileSync('src/runtime/bootstrap.cjs')));
+});

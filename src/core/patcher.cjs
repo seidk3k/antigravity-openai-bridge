@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
@@ -15,6 +16,13 @@ const MARKER = `/* antigravity-openai-bridge:${RUNTIME_VERSION} */`;
 const runtimeVersion = source => /\/\* antigravity-openai-bridge:(\d+\.\d+\.\d+) \*\//.exec(source)?.[1] ?? null;
 const START_ANCHOR = 'async function startLanguageServer(port, csrf, options = {}) {';
 const ENV_ANCHOR = 'const env = { ...process.env, ...loginShellEnv };';
+const RUNTIME_CORE_FILES = Object.freeze([
+  'config.cjs', 'presets.cjs', 'transfer.cjs', 'credentials.cjs',
+  'protocol.cjs', 'transport.cjs', 'system-proxy.cjs', 'turn-guard.cjs',
+  'session-key.cjs', 'router.cjs', 'relay.cjs', 'relay-manager.cjs',
+  'compat-errors.cjs', 'upstream-proxy.cjs', 'dns-router.cjs',
+  'local-proxy.cjs', 'oauth-url.cjs',
+]);
 const BACKUP_PATTERN = /^openai-bridge-backup-([a-f0-9]{16})$/;
 const LOCK_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
 const DEFAULT_TEMP_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -82,8 +90,8 @@ function retryLock(label, fn, options) {
   }
 }
 
-function readFileSync(file) {
-  return archiveFs.readFileSync(file);
+function readBridgeFile(file) {
+  return fs.readFileSync(file);
 }
 
 function sha256(file, options) {
@@ -415,10 +423,10 @@ function prepare(installDir, {
   ls = ls.replace(ENV_ANCHOR, `${ENV_ANCHOR}\n        Object.assign(env, require('./openai-bridge/bootstrap.cjs').childEnv());`);
   const replacements = { 'dist/languageServer.js': ls };
   const core = __dirname;
-  for (const name of ['config.cjs', 'presets.cjs', 'transfer.cjs', 'credentials.cjs', 'protocol.cjs', 'transport.cjs', 'system-proxy.cjs', 'turn-guard.cjs', 'session-key.cjs', 'router.cjs', 'relay.cjs', 'relay-manager.cjs']) {
-    replacements[`dist/openai-bridge/core/${name}`] = readFileSync(path.join(core, name));
+  for (const name of RUNTIME_CORE_FILES) {
+    replacements[`dist/openai-bridge/core/${name}`] = readBridgeFile(path.join(core, name));
   }
-  replacements['dist/openai-bridge/bootstrap.cjs'] = readFileSync(path.join(core, '..', 'runtime', 'bootstrap.cjs'));
+  replacements['dist/openai-bridge/bootstrap.cjs'] = readBridgeFile(path.join(core, '..', 'runtime', 'bootstrap.cjs'));
   const stagedArchive = path.join(directory, 'app.asar');
   const summary = rewriteArchive(sourcePath, stagedArchive, replacements);
   const staged = parseArchive(stagedArchive);
@@ -608,7 +616,7 @@ function verify(installDir, options = {}) {
 
 module.exports = {
   STATES, SUPPORTED_VERSIONS, LEGACY_VERSIONS, RUNTIME_VERSION, MARKER,
-  DEFAULT_BACKUP_KEEP, DEFAULT_TEMP_MAX_AGE_MS,
+  RUNTIME_CORE_FILES, DEFAULT_BACKUP_KEEP, DEFAULT_TEMP_MAX_AGE_MS,
   discoverInstall, inspect, inspectStatus, prepare, apply, restore, rollback: restore,
   pruneBackups, cleanupStaleTemps, reapply, verify, listBackups: (installDir, options) => inspectStatus(installDir, options).backupChain,
   isAntigravityRunning, sha256, isLockError, retryLock,
