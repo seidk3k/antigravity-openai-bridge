@@ -9,21 +9,20 @@
 Мост добавляет OpenAI-совместимые API и локальные модели в **родной список моделей
 Antigravity**, рядом с моделями вашего Google-аккаунта. Беседы, доступ к проектам и
 выполнение инструментов остаются в Antigravity; Electron-менеджер хранит настройки
-провайдеров и управляет установкой интеграции.
+провайдеров, диагностирует подключения и управляет установкой интеграции.
 
 **Статус:** экспериментальная локальная версия **0.2.0**, Windows x64,
 **Antigravity App 2.39.0 и 2.41.1**. Другие версии и старый VS Code-based
-Antigravity IDE не поддерживаются. Публичный релиз 0.2.0 не опубликован; сборка
-portable EXE из исходников описана ниже. Локальные Windows-сборки не подписаны.
-Тесты на фикстурах не заменяют ручную проверку перезапуска, UI и доступа к API.
+Antigravity IDE не поддерживаются. Сборка portable EXE из исходников описана ниже.
+Локальные Windows-сборки не подписаны. Тесты на фикстурах не заменяют ручную
+проверку перезапуска, UI и доступа к API.
 
 > [!WARNING]
-> **Важная несовместимость с 0.1.8:** версия 0.2.0 не отправляет старый заголовок,
-> выдающий мост за OpenCode, и не использует сохранённый `User-Agent` другого
-> клиента. Защищённый шлюз, работавший с 0.1.8, может отказать в 0.2.0. Это не
-> исправляется встроенным релеем. Используйте только разрешённый провайдером
-> клиент/API; при отказе обратитесь к провайдеру. Не меняйте маршрут или
-> идентичность для обхода ограничения.
+> **Ограничения доступа и совместимости:** мост не содержит обхода региональных
+> ограничений, прав доступа, квот, OAuth-проверок или подмены сертификатов. При
+> ответах **401/403/429** запросы и диагностика останавливаются без автоматического
+> повтора, смены маршрута, протокола, ключа или провайдера. Используйте только
+> разрешённые вам подключения и API.
 
 ## Что изменилось в этом форке
 
@@ -35,12 +34,24 @@ portable EXE из исходников описана ниже. Локальны
 - Пресеты подключения, пользовательские пресеты без секретов, режимы модели
   **Provider default / Fast / Balanced / Deep** и необязательные параметры.
 - **Smart setup preview / Умная настройка:** локальное предложение только для
-  недостающих настроек, с просмотром и подтверждением; не сетевое обнаружение
-  возможностей и не автоматическое «исправление» рабочего профиля.
-- Безопасный импорт/экспорт настроек без API-ключей и custom headers.
+  недостающих настроек, с просмотром и подтверждением; без сетевых запросов и без
+  автоматического изменения рабочего профиля.
+- Безопасный импорт/экспорт настроек и пользовательские пресеты без API-ключей,
+  custom headers, подсказок ключей и локальных ID.
 - Встроенный **per-profile loopback relay**, работающий внутри runtime
-  Antigravity: отдельный Python-процесс, открытый менеджер или задача входа в
+  Antigravity: отдельный внешний процесс, открытый менеджер или задача входа в
   Windows для него не нужны.
+- Опциональный **профиль совместимости OpenCode** (`User-Agent: opencode/2.5.1`),
+  выключенный по умолчанию, и опциональная нормализация состояния совместимости
+  клиента.
+- Извлечение **OAuth verification URL** из локального журнала входа и нормализация
+  ответов HTTP 400/403 о региональном ограничении в фиксированные локальные ошибки.
+- Локальный **HTTP/HTTPS CONNECT прокси** (`127.0.0.1:53129` с резервными портами
+  и файлом `proxy_port`), настройка upstream-прокси с маскировкой пароля и
+  **DNS-роутер** с проверкой TCP-доступности и ранжированием адресов.
+- Расширенный **патчер интеграции** с управляемой цепочкой резервных копий,
+  проверкой SHA-256, повторами при блокировках Windows и опциональным фоновым
+  **watchdog** для повторного применения интеграции после обновления Antigravity.
 - Явные оплачиваемые проверки API и отдельные локальные проверки совместимости
   и признаков сбоя входа, работающие только на чтение.
 
@@ -67,16 +78,19 @@ OpenAI API billing. Мост не переключает Google-аккаунты
    завершения запросов мост добавляет сам. HTTPS обязателен, кроме HTTP на localhost.
 3. Добавьте **точный model ID** и отображаемое имя. Сверьте контекст, лимит вывода,
    поддержку изображений и reasoning с документацией вашего провайдера.
-4. Сохраните профиль. При желании откройте **Диагностика / Diagnostics** и
+4. При необходимости на вкладке **Connection** включите опциональный профиль
+   совместимости OpenCode, локальный прокси, upstream-прокси, свой DNS или
+   `connectTarget`, а на вкладке **Relay** — встроенный релей профиля.
+5. Сохраните профиль. При желании откройте **Диагностика / Diagnostics** и
    подтвердите тест. Это реальные API-запросы, они могут оплачиваться.
-5. Откройте **Интеграция / Integration → Установка / Installation**. Проверьте
+6. Откройте **Интеграция / Integration → Установка / Installation**. Проверьте
    выбранную установку Antigravity и нажмите **Подготовить интеграцию / Prepare**.
    Создаются отдельный архив и план; запущенное приложение не заменяется.
-6. Дождитесь завершения текущих задач и **самостоятельно полностью закройте
+7. Дождитесь завершения текущих задач и **самостоятельно полностью закройте
    Antigravity**, включая трей. Менеджер не завершает процессы за вас.
-7. Нажмите **Проверить / Check**, затем **Установить подготовленную интеграцию /
+8. Нажмите **Проверить / Check**, затем **Установить подготовленную интеграцию /
    Install prepared integration**. Проверьте каталог в диалоге подтверждения.
-8. Откройте Antigravity обычным способом и выберите свою модель в списке беседы.
+9. Откройте Antigravity обычным способом и выберите свою модель в списке беседы.
    Для использования плана Google выбирайте встроенную модель.
 
 После изменения состава моделей или настроек релея перезапустите Antigravity.
@@ -90,6 +104,10 @@ OpenAI API billing. Мост не переключает Google-аккаунты
 OpenAI-compatible Chat, DeepSeek Chat, OpenRouter, Ollama и LM Studio. Это
 отправные настройки, а не гарантия наличия модели, её цены или возможностей.
 Для шлюза используйте model ID именно из его документации.
+
+Пользовательские пресеты (**Reusable custom presets**) сохраняют только видимые
+настройки подключения, флаги совместимости, моделей и релея; API-ключи, custom
+headers, локальные ID и подсказки ключей в пресет не попадают.
 
 - **Fetch saved provider models** — отдельный явный запрос списка моделей
   сохранённого провайдера. Наличие ID в списке не доказывает контекст, image input
@@ -121,8 +139,7 @@ OpenAI-compatible Chat, DeepSeek Chat, OpenRouter, Ollama и LM Studio. Это
 
 Auto меняет состав отправляемых необязательных параметров, а не сохранённые
 видимые значения. Manual не делает неподдерживаемые сочетания допустимыми.
-Произвольный request JSON не добавляется. Пользовательский пресет сохраняет
-настройки подключения, моделей и релея, **но не ключи, заголовки или локальные ID**.
+Произвольный request JSON не добавляется.
 
 Родной индикатор контекста включается в Integration. Он показывает бюджет после
 резерва максимального вывода, а не обязательно полный context window. Это не
@@ -138,9 +155,8 @@ assistant/tool turns, не смешивая его с обычным текст�
 
 Это исправление протокола, а не доступ к новой модели. Мост не делает
 автоматический Continue, не повторяет генерацию и не переключает Chat/Responses
-после ошибки. Не переводите рабочий Responses-профиль на Chat без отдельного
-подтверждения совместимости разрешённым API. Реальное выполнение команд/файловых
-инструментов по-прежнему контролирует Antigravity, а не релей.
+после ошибки. Реальное выполнение команд/файловых инструментов по-прежнему
+контролирует Antigravity, а не релей.
 
 ## Встроенный релей и сеть
 
@@ -155,7 +171,7 @@ Runtime поднимает отдельный релей профиля по н�
 текущего окна менеджера, а не релеями внутри Antigravity; сами эти кнопки не
 отправляют запросы провайдеру.
 
-| Исходящий маршрут | Поведение |
+| Исходящий маршрут релея | Поведение |
 | --- | --- |
 | Direct | Прямое соединение без прокси |
 | System | Использует существующие system/environment proxy settings |
@@ -165,7 +181,7 @@ Runtime поднимает отдельный релей профиля по н�
 Custom, соответствующий разрешённый сетевой клиент должен уже работать.
 Глобальные настройки Windows и OAuth callback браузера релей не меняет.
 
-Доступны две отдельные опции совместимости, обе выключены по умолчанию:
+Доступны две отдельные опции совместимости релея, обе выключены по умолчанию:
 
 - **Force upstream streaming**: для Responses запрашивает upstream stream даже
   при буферизованном запросе клиента; при необходимости собирает итоговый JSON
@@ -178,45 +194,129 @@ Custom, соответствующий разрешённый сетевой к�
 не принимает произвольные назначения и не следует redirect. Запросы генерации
 не переигрываются. **401/403/429 останавливают запрос/диагностику:** нет failover
 на другой протокол, endpoint, ключ, провайдера, маршрут или идентичность.
-Используйте только разрешённые вам подключения; при отказе доступа или квоты
-проверьте права/баланс у провайдера, не обходите отказ сменой маршрута.
 
 Штатная маршрутизация метаданных Google отделена от релеев провайдеров.
 Существующий fallback транспорта метаданных при сетевом/5xx-сбое не применяется
 к отказам 401/403/429 и не переигрывает генерацию.
 
-## Обновление с 0.1.8 и восстановление
+## Совместимость, OAuth verification URL и ошибки 400/403
 
-Запуск менеджера 0.2.0 **не обновляет автоматически** установленный runtime
-0.1.8 и не переводит существующие профили на встроенный релей. Не удаляются
-профили, беседы или внешние Python-релеи и задачи автозапуска.
+### Опциональный профиль совместимости OpenCode
 
-1. Сначала прочитайте предупреждение о несовместимости client identity в начале
-   README. Установка 0.2.0 не гарантирует доступ к старому защищённому шлюзу.
-2. Выполните Check → Prepare. Для распознанной 0.1.8 возможен прямой update:
-   подготовка использует соответствующую **SHA-256-проверенную оригинальную
-   резервную копию** и фиксирует hash установленного и нового архивов.
-3. Полностью закройте Antigravity, снова проверьте установку и подтвердите Install.
-   Для проверенного прямого обновления предварительный Restore не требуется.
-   Изменившийся архив, неподходящая версия или неверная копия блокируют установку.
-4. При необходимости **Restore original** возвращает только совпадающий
-   проверенный оригинальный архив при закрытом Antigravity. Профили сохраняются.
-   Если проверка не проходит, остановитесь; не подменяйте hash и не удаляйте копии.
+В каждом профиле провайдера доступен переключатель **OpenCode compatibility
+profile** (`spoofOpenCode`), **выключенный по умолчанию**. При включении мост
+подставляет клиентский заголовок `User-Agent: opencode/2.5.1` вместо обычного
+User-Agent для запросов этого профиля; при выключении этот заголовок удаляется.
+Произвольные клиентские заголовки по-прежнему ограничены: зарезервированные
+заголовки (`Host`, `Cookie`, `Proxy-*` и транспортные) не принимаются. Включайте
+профиль только в том случае, если ваш провайдер явно разрешает такой клиент.
 
-### Миграция отдельного старого релея
+Дополнительный флаг **Normalize client state compatibility**
+(`normalizeCompatState`, также выключен по умолчанию) нормализует сохранённые
+флаги совместимости и включает локальную нормализацию ошибок HTTP 400/403.
 
-Если профиль указывает на старый localhost-релей (в том числе порт `17890`),
-он остаётся таким. Мост **не усыновляет, не останавливает и не изменяет** старый
-Python-релей, его файлы или scheduled tasks.
+### Нормализация ответов 400/403
 
-Для намеренной миграции рабочего разрешённого подключения вручную укажите
-**настоящий upstream Base URL**, явно включите встроенный релей, сохраните и
-перезапустите Antigravity. Проверьте совместимость; старый процесс/задачу
-выключайте самостоятельно только когда они больше не нужны. Не используйте
-миграцию для обхода отказа провайдера. Старые detached Responses adapters также
-не запускаются и не заменяются автоматически.
+Модуль `compat-errors.cjs` распознаёт ответы HTTP 400/403 о региональном
+ограничении (`user_location_not_supported`, `unsupported_location`,
+`location_not_eligible`) и преобразует их в фиксированные локализованные
+локальные ошибки (`location_restricted` и `provider_http`) без передачи
+произвольного текста провайдера в UI. Автоматический повтор, смена маршрута или
+обход региональных проверок не выполняются (`retryable: false`).
 
-## Диагностика и приватность
+### Извлечение OAuth verification URL
+
+При признаке `VALIDATION_REQUIRED` в локальном журнале входа Antigravity модуль
+`oauth-url.cjs` извлекает полный URL подтверждения (`validation_url` /
+`validationUrl`, включая JSON-экранированные варианты и структуры Go
+`url.URL{...}`). URL строго проверяется перед показом, сохранением или открытием:
+только `https://`, домен `*.google.com`, без userinfo, порта, управляющих
+символов и с ограничением длины.
+
+Валидный URL отображается в разделе **Sign-in diagnostics** с кнопками
+копирования и открытия в браузере (после повторной валидации) и сохраняется
+локально в `oauth-validation-url.json` в каталоге конфигурации. Открытие ссылки
+позволяет завершить штатный вход самостоятельно; токены и cookie аккаунта не
+читаются и не изменяются.
+
+## Локальный HTTP/HTTPS CONNECT прокси и DNS-роутер
+
+### Локальный CONNECT прокси (`local-proxy.cjs`)
+
+Опциональный локальный прокси-мост (включается флагом профиля
+`localProxyEnabled`, выключен по умолчанию) слушает только loopback-интерфейс
+`127.0.0.1`:
+
+- Основной порт — `53129`, автоматический перебор резервных портов
+  `43129`, `44129`, `45129`, `46129`, `47129`, `48129` при занятости.
+- Активный порт атомарно записывается в файл `proxy_port` в каталоге
+  конфигурации (`~/.antigravity-openai-bridge/proxy_port`).
+- Прокси обрабатывает только туннелирование HTTP/HTTPS `CONNECT`; обычные
+  HTTP-запросы к прокси отклоняются с `405 Method Not Allowed`.
+- Поддерживает два режима исходящего соединения: прямое подключение или туннель
+  через заданный upstream HTTP/HTTPS-прокси с заголовком `Proxy-Authorization`
+  (Basic), если в URL указаны credentials.
+- Поддерживает опциональную карту переназначения целей `connectTarget` в JSON
+  (например, `{"api.example.com":"127.0.0.1:8443"}`), а также таймаут
+  подключения.
+
+### Upstream-прокси (`upstream-proxy.cjs`)
+
+Для исходящих соединений можно указать HTTP/HTTPS upstream-прокси (в профиле или
+в файле `upstream-proxy.json`). URL валидируется: допускаются только схемы
+`http://` и `https://`, без пути, query и fragment; Basic credentials
+преобразуются в заголовок `Proxy-Authorization`. При отображении и в статусах
+пароль маскируется (`***@`). Доступна локальная проверка CONNECT-трассировки
+(`probeUpstreamProxy`) с различением кодов ответа, ошибок авторизации, таймаута и
+недоступности порта.
+
+### DNS-роутер (`dns-router.cjs`)
+
+В профиле можно указать список пользовательских DNS-серверов (`upstreamDns`,
+IPv4/IPv6 с опциональным портом; пустое поле использует системный резолвер).
+DNS-роутер:
+
+- проверяет TCP-доступность разрешённых адресов (`probeTcp` / `probeHost`),
+  фиксируя состояние `reachable`, `refused` или `failed` и задержку;
+- ранжирует адреса по подтверждённой доступности и минимальной задержке;
+- кеширует результаты с окнами свежести/повторной проверки и экспоненциальным
+  backoff при сбоях;
+- принимает явную обратную связь (`feedback(host, ip, answered)`).
+
+## Интеграция, цепочка бэкапов и watchdog
+
+Патчер (`patcher.cjs`) поддерживает Antigravity App **2.39.0** и **2.41.1**, а
+также распознаёт установленные runtime моста версий **0.1.0–0.1.8** для прямого
+обновления после закрытия Antigravity. Различаются состояния: `current`,
+`upgradable`, `replaced`, `notInstalled`, `unsupported` и `unreadable`.
+
+- **Подготовка и установка:** `prepare` создаёт отдельный проверенный архив и
+  план, не изменяя запущенное приложение; `apply` проверяет закрытость
+  Antigravity и контрольные суммы, после чего атомарно заменяет `app.asar`.
+- **Управляемая цепочка резервных копий:** оригинальный `app.asar` сохраняется в
+  каталог `openai-bridge-backup-<id>` вместе с `receipt.json` и SHA-256. Валидация
+  отклоняет повреждённые или несовпадающие копии; `pruneBackups` безопасно
+  удаляет только старые управляемые копии (по умолчанию сохраняются 3).
+- **Восстановление и проверка:** `restore` (в том числе с выбором конкретного
+  `backupId` из цепочки) возвращает только совпадающий проверенный оригинал при
+  закрытом Antigravity; `verify` проверяет целостность установленного архива и
+  цепочки бэкапов.
+- **Устойчивость к блокировкам Windows:** `retryLock` выполняет повторы с
+  экспоненциальным backoff при `EBUSY`, `EPERM`, `EACCES` и формирует понятную
+  ошибку с инструкцией полностью закрыть Antigravity, включая трей;
+  `cleanupStaleTemps` удаляет устаревшие временные файлы в ресурсах, бэкапах и
+  staging.
+- **Watchdog автообновления (`integration-watchdog.cjs`):** необязательный
+  фоновый наблюдатель (по умолчанию выключен, включается переключателем
+  **Integration auto-update (watchdog)** в разделе Installation). Периодически
+  (по умолчанию каждые 15 с) проверяет состояние интеграции; при обнаружении
+  `replaced` или `upgradable` откладывает действие, пока Antigravity запущен, и
+  безопасно переприменяет проверенную интеграцию через `patcher.reapply`, как
+  только приложение закрыто. Watchdog никогда не завершает Antigravity сам,
+  соблюдает backoff после ошибок блокировки и отправляет в UI дедуплицированные
+  события без передачи чувствительных деталей.
+
+## Диагностика и безопасность
 
 **API diagnostics** требуют подтверждения и используют сохранённую модель.
 Text и Tools делают по одному запросу; Sequence проверяет текст и двухходовый
@@ -226,66 +326,78 @@ Text и Tools делают по одному запросу; Sequence прове
 останавливаются при первой ошибке, без retry и protocol/route fallback.
 
 **Sign-in diagnostics / doctor** — отдельная локальная проверка только на чтение:
-классифицирует признаки в свежем хвосте журнала и наличие сетевых настроек,
-показывая фиксированные категории, а не исходные строки. Она не выполняет вход,
-не контактирует с OAuth/API, не читает и не удаляет Google-токены/cookie и не
-доказывает, что любой сбой входа исправлен. Невоспроизведённую ошибку нельзя
-объявлять устранённой. Завершайте обычный вход самостоятельно; явные отказы
-доступности/прав адресуйте [официальной поддержке](https://antigravity.google/support)
-или администратору.
+классифицирует признаки в свежем хвосте журнала, наличие сетевых настроек и
+извлекает проверенный OAuth verification URL (если он присутствовал). Она не
+выполняет вход, не контактирует с OAuth/API, не читает и не удаляет
+Google-токены/cookie и не доказывает, что любой сбой входа исправлен.
 
 **Local compatibility audit** проверяет известную структуру/версию и признаки
 внешней конфигурации. Не меняет сторонние патчи и не заменяет все функции
-сторонних приложений. Нет функций обхода региона, entitlement, identity, OAuth,
-сертификатов, permission checks или ограничений подписки.
+сторонних приложений.
 
-API-ключи и custom headers шифруются **Windows CurrentUser DPAPI**; для чтения
-нужен тот же пользователь Windows. Обычная копия локальной конфигурации всё равно
-считается приватной. Нельзя публиковать её, ключи, key hints, tokenized URLs,
-журналы с приватным содержимым или скриншоты реальных профилей.
+### Примечания по безопасности
 
-Для обмена используйте **Export**, а не копирование конфигурации. Экспорт
-содержит только разрешённые настройки, без keys, headers, credentials и локальных
-ID; неизвестные/потенциально секретные URL-paths отклоняются. Импорт повторно
-проверяет данные, создаёт **новые** профили с пустыми ключами и не заменяет
-существующие. Публичное имя/URL/model ID всё ещё могут раскрывать вашу
-инфраструктуру — проверьте файл сами перед отправкой. Перед вводом ключа в
-импортированный профиль проверьте его адрес и владельца.
+- **Хранение секретов:** API-ключи и custom headers шифруются **Windows
+  CurrentUser DPAPI**; для чтения нужен тот же пользователь Windows. Обычная
+  копия локальной конфигурации всё равно считается приватной. Нельзя
+  публиковать её, ключи, key hints, tokenized URLs, журналы с приватным
+  содержимым или скриншоты реальных профилей.
+- **Маскировка секретов при экспорте и пресетах:** для обмена используйте
+  **Export**, а не копирование конфигурации. Экспорт, импорт и пользовательские
+  пресеты содержат только разрешённые настройки, без API keys, custom headers,
+  credentials, key hints и локальных ID; пароли upstream-прокси маскируются
+  (`***@`); неизвестные/потенциально секретные URL-paths отклоняются. Импорт
+  повторно проверяет данные, создаёт **новые** профили с пустыми ключами и не
+  заменяет существующие. Публичное имя/URL/model ID всё ещё могут раскрывать
+  вашу инфраструктуру — проверьте файл сами перед отправкой.
+- **Локальный биндинг и изоляция:** локальный CONNECT прокси и встроенные релеи
+  слушают только loopback (`127.0.0.1`), не являются открытыми forward proxy и не
+  принимают произвольные внешние подключения. Окно Electron работает с
+  `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, строгим CSP
+  и проверкой отправителя/фрейма IPC-вызовов. Релей не следует redirect и не
+  показывает tokenized loopback URL и учётные данные в отчётах.
+- **Границы возможностей:** не отключайте проверки подписи, прав, TLS или
+  целостности; не используйте мост для обхода отказов провайдера, региональных
+  ограничений или квот.
 
 ## English essentials
 
 This is the **unofficial seidk3k 0.2.0 fork**, based on xroneyaa's MIT project,
 not a Google product. It targets Antigravity **App 2.39.0 / 2.41.1 on Windows x64**,
 not the older IDE. The UI supports Russian and English with a dark
-Material 3-inspired layout. No public 0.2.0 release is published here yet.
+Material 3-inspired layout.
 
 - Add an authorized OpenAI-compatible provider, exact model ID and your API key.
   Google models keep their original sign-in/plan; custom API usage is billed
   separately. Verify all provider limits and capabilities yourself.
-- Smart setup is a **local, missing-settings proposal** with explicit preview,
-  apply and save steps. Its conservative budgets are not discovered limits.
-  Presets and Auto/Manual optional parameters are not capability guarantees.
-- Prepare separately, then **close Antigravity yourself**, Check and Install.
-  Recognized 0.1.8 installations can upgrade directly only after archive and
-  original-backup hash validation. Restore original remains available.
-- Existing profiles, 0.1.8 installations and external Python relays/tasks are
-  not automatically migrated or modified. To migrate a permitted connection,
-  explicitly enter the real upstream URL and enable the built-in relay.
-- The optional per-profile relay starts inside the Antigravity runtime, not a
-  separate login task. The manager need not remain open. Direct, System and
-  custom loopback HTTP(S) proxy routes are available; **no VPN/proxy service is
-  provided**. Manager relay controls affect only that window's diagnostic relays.
-- **Breaking compatibility:** 0.2.0 does not send the old OpenCode impersonation
-  header or another client's saved User-Agent. A protected gateway that worked
-  in 0.1.8 may deny it. Use the provider's supported authorized client/API; do
-  not change identity or routes to evade a denial. No region, entitlement,
-  OAuth, permission or quota bypass is included.
-- API diagnostics require consent, may cost money, make at most three calls and
-  only use a numeric echo tool—never shell commands. They stop on the first
-  failure. No generation replay or failover after **401/403/429** is attempted.
-  Sign-in doctor is read-only local evidence, not universal login repair.
-- Safe exports and reusable presets omit API keys/custom headers. Review public
-  settings before sharing; never share raw configuration or runtime tokens.
+- Presets, reusable settings-only custom presets, Smart setup preview and
+  Provider default / Fast / Balanced / Deep modes are local proposals and working
+  budgets, not discovered limits or capability guarantees.
+- Optional per-profile **OpenCode compatibility profile** (`spoofOpenCode`, off by
+  default) sends `User-Agent: opencode/2.5.1`; enable only when permitted by the
+  provider. Optional `normalizeCompatState` normalizes client compatibility state
+  and maps HTTP 400/403 location-restriction responses to fixed localized errors
+  without bypassing access checks.
+- Sign-in diagnostics extract and validate a Google HTTPS OAuth verification URL
+  from the local log, save it to `oauth-validation-url.json`, and let you copy or
+  open it in the browser yourself.
+- Local loopback **HTTP/HTTPS CONNECT proxy** (`127.0.0.1:53129` with fallback
+  ports and `proxy_port` slot file), configurable upstream HTTP/HTTPS proxy
+  (credentials redacted as `***@`), optional `connectTarget` mapping and a TCP
+  probing/ranking **DNS router** with custom upstream DNS servers.
+- The integration patcher maintains a SHA-256-verified backup chain with pruning,
+  stale-temp cleanup and Windows lock retries (`EBUSY`/`EPERM`/`EACCES`).
+  Recognized 0.1.0–0.1.8 runtimes can be upgraded directly after validation; Restore
+  selects only matching verified backups. The optional background **watchdog**
+  (off by default) watches for Antigravity updates and safely reapplies the
+  integration once Antigravity is closed; it never closes Antigravity itself.
+- API diagnostics require consent, make at most three potentially billable calls
+  and only use a numeric echo tool—never shell commands. They stop on the first
+  failure with no retry, generation replay or failover after **401/403/429**.
+- Security: credentials/custom headers use Windows CurrentUser DPAPI; exports,
+  imports and custom presets omit keys, headers, hints and local IDs; local
+  proxies/relays bind to loopback only; the Electron renderer runs isolated with
+  strict CSP and IPC sender/frame validation.
 
 ## Development / Сборка из исходников
 
@@ -315,26 +427,37 @@ npm run source:zip
 npm run checksums
 ```
 
-Результат помещается в локальный каталог сборки. Portable EXE не требует Node.js
-на машине пользователя; он **не подписан**. Сверяйте SHA-256 с доверенной копией
+Результат помещается в локальный каталог `release/` (`dist/`, `release/`, `out/`,
+`node_modules/` и `.exe` исключены из git в `.gitignore`). Portable EXE
+`Antigravity-OpenAI-Bridge-0.2.0-local-windows-x64.exe` не требует Node.js на
+машине пользователя; он **не подписан**. Сверяйте SHA-256 с доверенной копией
 контрольных сумм; checksum подтверждает совпадение байтов, а не доверие к автору.
-Не обходите проверки подписи, прав или целостности. Эти команды ничего не
-публикуют в GitHub Releases. Source ZIP собирается по allowlist и не включает
-пользовательские профили, runtime secrets, установленные архивы Google,
-исполняемые сборки или скачанные toolchains.
+Эти команды ничего не публикуют в GitHub Releases. Source ZIP собирается по
+allowlist и не включает пользовательские профили, runtime secrets, установленные
+архивы Google, исполняемые сборки или скачанные toolchains.
 
 ### Architecture / Структура
 
-- Desktop: Electron manager, RU/EN strings, local IPC and profile editor.
-- Core: profiles/DPAPI, presets, transfer, diagnostics, protocol translation,
-  loopback relay, transport and checksum-checked installation/recovery.
-- Runtime: entry loaded inside the user's locally installed Antigravity.
-- Tests: local HTTP/SSE and archive fixtures with synthetic credentials.
+- **Desktop (`src/desktop/`):** Electron manager, RU/EN strings, локальный IPC,
+  редактор профилей, диагностика, управление интеграцией и watchdog.
+- **Core (`src/core/`):** профили/DPAPI (`config.cjs`, `credentials.cjs`),
+  пресеты (`presets.cjs`), smart setup (`smart-setup.cjs`), экспорт/импорт
+  (`transfer.cjs`), протокол и релей (`protocol.cjs`, `relay.cjs`,
+  `relay-manager.cjs`, `responses-adapter.cjs`), транспорт и маршрутизация
+  (`transport.cjs`, `router.cjs`, `system-proxy.cjs`), совместимость и OAuth URL
+  (`compat-errors.cjs`, `oauth-url.cjs`, `login-doctor.cjs`,
+  `compatibility.cjs`), локальный прокси и DNS (`local-proxy.cjs`,
+  `upstream-proxy.cjs`, `dns-router.cjs`), патчер и watchdog (`patcher.cjs`,
+  `asar.cjs`, `archive-fs.cjs`, `integration-watchdog.cjs`).
+- **Runtime (`src/runtime/`):** точка входа, загружаемая внутри локально
+  установленного Antigravity.
+- **Tests (`test/`):** локальные HTTP/SSE, архивные, DNS/прокси и UI fixture-тесты
+  с синтетическими учётными данными.
 
 Для отчёта об ошибке укажите версию моста/Antigravity, API mode, категорию ошибки
 и минимальный синтетический пример. Удалите ключи, private URLs, заголовки,
-тексты запросов и личные пути. Перед PR запустите check/test; реальную ручную
-сессию отмечайте отдельно, не выводите её успех из fixture-тестов.
+тексты запросов и личные пути. Перед PR запустите `npm run check` и `npm test`;
+реальную ручную сессию отмечайте отдельно, не выводите её успех из fixture-тестов.
 
 ## License and acknowledgements
 
