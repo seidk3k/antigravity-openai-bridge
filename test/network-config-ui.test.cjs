@@ -133,7 +133,7 @@ test('renderer populates and saves new network fields through the existing profi
   };
   const bridge = {
     initial: track('initial', () => ({ profiles, providerPresets: [], customPresets: [], language: 'ru', secureStorage: true,
-      version: '0.2.0', supportedVersion: '2.41.1', installDir: 'C:\\Fixture' })),
+      version: '0.2.2', supportedVersion: '2.41.1', installDir: 'C:\\Fixture' })),
     setLanguage: track('setLanguage'),
     save: track('save', value => { profiles = [{ ...fixture, ...value, revision: 'r2' }]; return profiles; }),
     remove: track('remove', () => []), duplicate: track('duplicate', () => profiles),

@@ -87,7 +87,7 @@ app.whenReady().then(async () => {
   localProxyBridge = new LocalProxyBridge({ directory: CONFIG_DIR, upstreamProxy: readUpstreamProxy(CONFIG_DIR) });
   dnsRouter = new DnsRouter();
   window = new BrowserWindow({ width: 1260, height: 900, minWidth: 960, minHeight: 700,
-    backgroundColor: '#0b1019', title: 'Antigravity OpenAI Bridge · Local 0.2.0', autoHideMenuBar: true,
+    backgroundColor: '#0b1019', title: 'Antigravity OpenAI Bridge · Local 0.2.2', autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
@@ -269,7 +269,7 @@ app.whenReady().then(async () => {
     if (!folder) throw new Error('Unknown application folder.');
     return shell.openPath(folder);
   });
-  handle('bridge:open-docs', () => shell.openExternal('https://github.com/seidk3k/antigravity-openai-bridge/tree/feature/bridge-020-presets-relay#readme'));
+  handle('bridge:open-docs', () => shell.openExternal('https://github.com/seidk3k/antigravity-openai-bridge/tree/main#readme'));
   await window.loadFile(path.join(__dirname, 'index.html'));
   if (integrationAutoUpdate && watchdog) {
     watchdog.start();

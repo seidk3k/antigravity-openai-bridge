@@ -8,7 +8,7 @@ The original code is distributed under the [MIT license](LICENSE),
 **Copyright (c) 2026 xroneyaa**. This fork retains that license and copyright.
 
 The [seidk3k fork](https://github.com/seidk3k/antigravity-openai-bridge) adds local
-0.2.0 changes including the RU/EN desktop interface, presets, profile transfer,
+0.2.x changes including the RU/EN desktop interface, presets, profile transfer,
 built-in per-profile relay, diagnostics, and compatibility work. It is an
 **unofficial, experimental community fork**, not an upstream release or a
 Google product. Attribution to upstream does not imply endorsement of these

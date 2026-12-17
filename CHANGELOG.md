@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.2 — 2026-12-17 · unofficial seidk3k fork
+
+Local release of the seidk3k community fork (based on the 0.2.0 changes below).
+
+### Fixed
+- Fixed the packaged portable build reading bridge runtime files from inside
+  `app.asar` (uses Electron's standard `fs` for own modules; `original-fs` remains
+  limited to Antigravity's target `app.asar` and backup/staging operations). This
+  fixes `ENOENT` on **Prepare integration** in the portable `.exe`.
+- Included all runtime core modules in staged integration archives, including
+  `compat-errors.cjs`, `upstream-proxy.cjs`, `dns-router.cjs`, `local-proxy.cjs`,
+  and `oauth-url.cjs`.
+- Added direct upgrade support from installed `0.2.0` runtimes (in addition to
+  `0.1.0`–`0.1.8`).
+- Updated the documentation link to the `main` branch and expanded README relay
+  usage instructions.
+
 ## 0.2.0 — 2026-12-17 · unofficial seidk3k fork
 
 Local experimental development version, based on xroneyaa's MIT project and the

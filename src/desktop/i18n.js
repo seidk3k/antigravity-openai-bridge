@@ -344,7 +344,7 @@
     contextConfirm: ['Enable the context meter in your actual Antigravity settings now?', 'Сейчас включить индикатор контекста в настоящих настройках Antigravity?'],
     contextEnabled: ['Context meter enabled. Look by the send button in Antigravity and click for token details.', 'Индикатор контекста включён. Найдите его у кнопки отправки Antigravity; нажмите для подробностей.'],
     encryptionUnavailable: ['OS credential encryption is unavailable. Enable your system keychain before saving any provider credentials.', 'Шифрование ключей ОС недоступно. Включите системное хранилище перед сохранением учётных данных провайдеров.'],
-    unavailable: ['This action requires the matching 0.2.0 backend. No changes were made.', 'Для действия нужен соответствующий бэкенд 0.2.0. Изменения не внесены.'],
+    unavailable: ['This action requires the matching 0.2.2 backend. No changes were made.', 'Для действия нужен соответствующий бэкенд 0.2.2. Изменения не внесены.'],
     languageUnavailable: ['Language changed for this window only; the backend cannot persist it yet.', 'Язык изменён только для этого окна: бэкенд пока не может сохранить выбор.'],
     languageSaveFailed: ['Language changed locally, but the preference could not be saved.', 'Язык изменён в окне, но сохранить выбор не удалось.'],
     unexpectedProfiles: ['The backend returned an invalid profile list. The current editor was kept.', 'Бэкенд вернул неверный список профилей. Текущий редактор сохранён.'],

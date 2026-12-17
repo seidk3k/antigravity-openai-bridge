@@ -25,7 +25,7 @@ function mock(overrides = {}) {
     initial: track('initial', () => ({ profiles, providerPresets: [{ id: 'sample', name: 'Sample', nameRu: 'Образец',
       description: '<script>bad</script>', descriptionRu: 'Рекомендация', baseUrl: 'https://preset.invalid/v1', apiMode: 'chat',
       models: [{ ...H.GENERIC_MODEL, model: 'new-model' }] }], customPresets: [], language: 'ru', secureStorage: true,
-      version: '0.2.0', supportedVersion: '2.41.1', installDir: 'C:\\Fixture' })),
+      version: '0.2.2', supportedVersion: '2.41.1', installDir: 'C:\\Fixture' })),
     setLanguage: track('setLanguage'),
     save: track('save', input => { profiles = [{ ...profiles[0], ...input, revision: 'r2' }]; return profiles; }),
     remove: track('remove', () => []), duplicate: track('duplicate', () => profiles),

@@ -1,6 +1,6 @@
 {
   "name": "antigravity-openai-bridge",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "description": "Local community fork: presets, native loopback relay and diagnostics for OpenAI-compatible models in Antigravity.",
   "author": "xroneyaa",
   "license": "MIT",
